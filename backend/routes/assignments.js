@@ -181,14 +181,20 @@ router.get('/my-assets', authMiddleware, async (req, res) => {
 // ============================================================
 router.get('/my-assignments', authMiddleware, async (req, res) => {
   try {
-    const manager_id = req.user.employee_id;
+    const { employee_id: manager_id, role } = req.user;
+    // Manager: count every active asset held by their team members (manager_id = me),
+    // no matter who assigned it (Manager, RM or Admin), plus anything they assigned themselves.
+    const whereClause =
+      role === 'Manager'
+        ? '(aa.assigned_by = $1 OR e.manager_id = $1)'
+        : 'aa.assigned_by = $1';
     const result = await pool.query(
       `SELECT aa.*, e.name as employee_name, a.asset_tag, a.serial_number, c.category_name
        FROM asset_assignments aa
        JOIN employees e ON aa.employee_id = e.employee_id
        JOIN assets a ON aa.asset_id = a.asset_id
        LEFT JOIN asset_categories c ON a.category_id = c.category_id
-       WHERE aa.assigned_by = $1 AND aa.returned_on IS NULL
+       WHERE ${whereClause} AND aa.returned_on IS NULL
        ORDER BY aa.assigned_on DESC`,
       [manager_id]
     );

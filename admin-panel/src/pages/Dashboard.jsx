@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import { useGetEmployeesQuery } from '../features/employees/employeesApi';
+import { useGetCategoriesQuery } from '../features/categories/categoriesApi';
 import {
   useGetAssetsQuery,
   useCreateAssetMutation,
@@ -12,6 +13,30 @@ import {
   useUpdateAdminRequestStatusMutation,
 } from '../features/adminRequests/adminRequestsApi';
 import { useGetHistoryQuery } from '../features/history/historyApi';
+import {
+  Button,
+  Input,
+  Modal,
+  PageHeader,
+  Panel,
+  Select,
+  StatusPill,
+  Table,
+  IconAssign,
+  IconPlus,
+  IconXCircle,
+} from '../components/ui';
+import { formatDate } from '../utils/format';
+import { buildOverview } from './overview/overviewData';
+import { AssetsTab, DepartmentsTab, PeopleTab, RequestsTab } from './overview/OverviewTabs';
+import { notify } from '../components/ui/notify';
+
+const TABS = [
+  { value: 'assets', label: 'Assets' },
+  { value: 'departments', label: 'Departments' },
+  { value: 'people', label: 'People' },
+  { value: 'requests', label: 'Requests' },
+];
 
 const isAvailableStatus = (status) =>
   String(status || '').trim().toLowerCase() === 'available';
@@ -258,11 +283,11 @@ const Dashboard = () => {
     if (!activeAdminReq) return;
 
     if (!targetDeptId) {
-      alert('Cannot determine department for this request. Please assign department first.');
+      notify.warning('Cannot determine department for this request. Please assign department first.');
       return;
     }
     if (!activeAdminReq.category_id) {
-      alert('Request is missing category_id; please create the asset from Add Asset page.');
+      notify.warning('Request is missing category_id; please create the asset from Add Asset page.');
       return;
     }
 
@@ -311,9 +336,9 @@ const Dashboard = () => {
       });
 
       await refetchAssets();
-      alert(`Asset (${finalTag}) created and selected! Click Approve & Assign to assign it.`);
+      notify.success(`Asset (${finalTag}) created and selected! Click Approve & Assign to assign it.`);
     } catch (err) {
-      alert(err?.data?.error || 'Failed to create asset');
+      notify.error(err?.data?.error || 'Failed to create asset');
     }
   };
 
@@ -322,7 +347,7 @@ const Dashboard = () => {
       assetIdToAssign || selectedAssetId || newlyCreatedAsset?.asset_id || '';
 
     if (!effectiveAssetId) {
-      alert(
+      notify.warning(
         'Please select an Available asset from this department or create one first before assigning.'
       );
       return;
@@ -342,9 +367,9 @@ const Dashboard = () => {
       setActiveAdminReq(null);
       setSelectedAssetId('');
       setNewlyCreatedAsset(null);
-      alert('Request approved and asset assigned successfully!');
+      notify.success('Request approved and asset assigned successfully!');
     } catch (err) {
-      alert(err?.data?.error || 'Failed to approve and assign asset');
+      notify.error(err?.data?.error || 'Failed to approve and assign asset');
     }
   };
 
@@ -367,300 +392,269 @@ const Dashboard = () => {
       if (activeAdminReq?.request_id === item.request_id) {
         setActiveAdminReq(null);
       }
-      alert(`Admin request ${status}`);
+      notify.success(`Admin request ${status}`);
     } catch (err) {
-      alert(err?.data?.error || 'Failed to update admin request');
+      notify.error(err?.data?.error || 'Failed to update admin request');
     }
   };
 
   const isBusy = isUpdatingReq || isCreatingAsset;
 
+  /* ---------------- Overview: tabs, counters and charts ---------------- */
+  const navigate = useNavigate();
+  const { data: categories } = useGetCategoriesQuery();
+  const [tab, setTab] = useState('assets');
+
+  const overview = useMemo(
+    () =>
+      buildOverview({
+        assets,
+        employees,
+        departments,
+        categories,
+        vendors,
+        pending: pendingAdminRequests,
+      }),
+    [assets, employees, departments, categories, vendors, pendingAdminRequests]
+  );
+
+  const tabCounts = {
+    assets: overview.assets.total,
+    departments: overview.departments.total,
+    people: overview.people.total,
+    requests: overview.requests.pending,
+  };
+
+  const requestColumns = [
+    {
+      key: 'rm',
+      label: 'Reporting manager',
+      render: (item) => (
+        <span className="inline-flex items-center gap-2 font-semibold">
+          {item.rm_name || activeRequester?.name || 'Reporting Manager'}
+          {isItemGlowing(item) && (
+            <span className="animate-pulse rounded-full bg-gold px-2 py-0.5 text-[11px] font-bold text-gold-ink">New</span>
+          )}
+        </span>
+      ),
+    },
+    {
+      key: 'for',
+      label: 'For',
+      render: (item) => item.target_employee_name || <span className="text-muted">Department stock</span>,
+    },
+    { key: 'dept', label: 'Department', render: (item) => resolveDeptName(item.dept_id) },
+    { key: 'category_name', label: 'Category' },
+    {
+      key: 'reason',
+      label: 'Reason',
+      className: 'max-w-xs',
+      render: (item) => <span className="line-clamp-2 text-muted">{item.reason || '—'}</span>,
+    },
+    { key: 'request_date', label: 'Sent', render: (item) => formatDate(item.request_date), className: 'whitespace-nowrap' },
+    { key: 'status', label: 'Status', render: (item) => <StatusPill status={item.status} /> },
+  ];
+
   return (
-    <div className="p-6 min-h-screen" style={{ backgroundColor: 'var(--bg-color)' }}>
-      <h1 className="text-2xl font-bold text-gray-800 mb-6">System Overview</h1>
+    <div>
+      <PageHeader
+        title="Overview"
+        description="A live picture of your assets, departments and people. Click any chart to open the matching list."
+      />
 
-      {/* Top Analytics Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
-        <div
-          className="bg-white p-6 rounded-xl shadow-sm flex flex-col justify-center border-l-4"
-          style={{ borderColor: 'var(--primary-color)' }}
-        >
-          <span className="text-sm font-semibold text-gray-500 uppercase tracking-wider">Total Users</span>
-          <span className="text-4xl font-bold mt-2" style={{ color: 'var(--primary-color)' }}>{totalUsers}</span>
-        </div>
-
-        <div className="bg-white p-6 rounded-xl shadow-sm border-l-4 border-blue-500 flex flex-col justify-center">
-          <span className="text-sm font-semibold text-gray-500 uppercase tracking-wider">Managers</span>
-          <span className="text-4xl font-bold text-blue-600 mt-2">{totalManagers}</span>
-        </div>
-
-        <div className="bg-white p-6 rounded-xl shadow-sm border-l-4 border-green-500 flex flex-col justify-center">
-          <span className="text-sm font-semibold text-gray-500 uppercase tracking-wider">Employees</span>
-          <span className="text-4xl font-bold text-green-600 mt-2">{totalEmployees}</span>
-        </div>
-
-        <div className="bg-white p-6 rounded-xl shadow-sm border-l-4 border-orange-500 flex flex-col justify-center">
-          <span className="text-sm font-semibold text-gray-500 uppercase tracking-wider">Total Assets</span>
-          <span className="text-4xl font-bold text-orange-600 mt-2">{totalAssets}</span>
-        </div>
+      {/* Tab bar with a counter on each tab */}
+      <div className="mb-6 flex flex-wrap gap-2 border-b border-line" role="tablist">
+        {TABS.map((t) => {
+          const active = tab === t.value;
+          return (
+            <button
+              key={t.value}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setTab(t.value)}
+              className={`-mb-px flex items-center gap-2.5 border-b-2 px-4 py-3 text-[15px] font-medium transition-colors ${
+                active ? 'border-brand text-ink' : 'border-transparent text-muted hover:text-ink'
+              }`}
+            >
+              {t.label}
+              <span
+                className={`rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums ${
+                  active
+                    ? 'bg-brand text-brand-ink'
+                    : t.value === 'requests' && tabCounts.requests > 0
+                      ? 'bg-gold text-gold-ink'
+                      : 'bg-ink/8 text-muted'
+                }`}
+              >
+                {tabCounts[t.value]}
+              </span>
+            </button>
+          );
+        })}
       </div>
 
-      {/* Second Row Analytics */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-8">
-        <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100 flex items-center justify-between">
-          <div>
-            <span className="text-sm font-semibold text-gray-500">Registered Vendors</span>
-            <span className="block text-3xl font-bold text-gray-800 mt-1">{totalVendors}</span>
-          </div>
-          <Link to="/admin/vendors" className="text-sm font-bold hover:underline" style={{ color: 'var(--primary-color)' }}>View All →</Link>
-        </div>
+      {tab === 'assets' && <AssetsTab data={overview} go={navigate} />}
+      {tab === 'departments' && <DepartmentsTab data={overview} go={navigate} />}
+      {tab === 'people' && <PeopleTab data={overview} go={navigate} />}
+      {tab === 'requests' && <RequestsTab data={overview} go={navigate} />}
 
-        <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100 flex items-center justify-between">
-          <div>
-            <span className="text-sm font-semibold text-gray-500">Active Departments</span>
-            <span className="block text-3xl font-bold text-gray-800 mt-1">{totalDepartments}</span>
-          </div>
-          <Link to="/admin/departments" className="text-sm font-bold hover:underline" style={{ color: 'var(--primary-color)' }}>View All →</Link>
-        </div>
-      </div>
+      {/* Requests from Reporting Managers that need the Admin */}
+      <Panel
+        className="mt-8"
+        title="Requests from Reporting Managers"
+        subtitle={
+          isLoadingAdminReqs
+            ? 'Loading…'
+            : `${pendingAdminRequests.length} waiting for review — open one to pick or create an asset and assign it.`
+        }
+      >
+        <Table
+          columns={requestColumns}
+          data={isLoadingAdminReqs ? [] : pendingAdminRequests}
+          rowKey={(item) => item.request_id}
+          onRowClick={handleOpenAdminRequest}
+          emptyText={isLoadingAdminReqs ? 'Loading…' : 'No pending requests from Reporting Managers.'}
+          actions={(item) => (
+            <span className="inline-flex gap-1" onClick={(e) => e.stopPropagation()}>
+              <Button size="sm" icon={IconAssign} onClick={() => handleOpenAdminRequest(item)}>
+                Open & assign
+              </Button>
+              <Button
+                size="sm"
+                variant="danger-ghost"
+                icon={IconXCircle}
+                onClick={() => handleAdminRequestAction(item, 'Rejected')}
+              >
+                Reject
+              </Button>
+            </span>
+          )}
+        />
+      </Panel>
 
-      {/* Quick Actions */}
-      <h2 className="text-lg font-bold text-gray-800 mb-4 mt-10">Quick Actions</h2>
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-        <Link to="/admin/employees" className="bg-white p-4 rounded-lg shadow-sm border border-gray-200 text-center transition-all hover:shadow-md group">
-          <span className="block font-bold text-gray-700 group-hover:opacity-80">Add Employee</span>
-        </Link>
-        <Link to="/admin/assets" className="bg-white p-4 rounded-lg shadow-sm border border-gray-200 text-center transition-all hover:shadow-md group">
-          <span className="block font-bold text-gray-700 group-hover:opacity-80">Add Asset</span>
-        </Link>
-        <Link to="/admin/vendors" className="bg-white p-4 rounded-lg shadow-sm border border-gray-200 text-center transition-all hover:shadow-md group">
-          <span className="block font-bold text-gray-700 group-hover:opacity-80">Add Vendor</span>
-        </Link>
-        <Link to="/admin/categories" className="bg-white p-4 rounded-lg shadow-sm border border-gray-200 text-center transition-all hover:shadow-md group">
-          <span className="block font-bold text-gray-700 group-hover:opacity-80">Add Category</span>
-        </Link>
-      </div>
+      {/* Review one request: pick an available asset (or create one) and assign it */}
+      <Modal
+        open={Boolean(activeAdminReq)}
+        onClose={() => {
+          setActiveAdminReq(null);
+          setNewlyCreatedAsset(null);
+        }}
+        title="Review & assign"
+        description="Pick an available asset from the department, or create one, then approve."
+        footer={
+          <>
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setActiveAdminReq(null);
+                setNewlyCreatedAsset(null);
+              }}
+            >
+              Close
+            </Button>
+            <Button
+              variant="success"
+              disabled={isBusy || !(selectedAssetId || newlyCreatedAsset?.asset_id)}
+              onClick={() => handleApproveAndAssign(activeAdminReq, selectedAssetId || newlyCreatedAsset?.asset_id)}
+            >
+              {isUpdatingReq ? 'Assigning…' : 'Approve & assign'}
+            </Button>
+          </>
+        }
+      >
+        {activeAdminReq && (
+          <>
+            <dl className="mb-5 grid grid-cols-[max-content_1fr] gap-x-4 gap-y-2 rounded-lg bg-canvas p-4 text-sm">
+              <dt className="text-muted">Reporting manager</dt>
+              <dd className="font-medium">{activeAdminReq.rm_name || activeRequester?.name || 'Reporting Manager'}</dd>
+              {activeAdminReq.target_employee_name && (
+                <>
+                  <dt className="text-muted">For employee</dt>
+                  <dd className="font-medium">{activeAdminReq.target_employee_name}</dd>
+                </>
+              )}
+              <dt className="text-muted">Department</dt>
+              <dd className="font-medium">{targetDeptName}</dd>
+              <dt className="text-muted">Category</dt>
+              <dd className="font-medium">{activeAdminReq.category_name}</dd>
+              <dt className="text-muted">Reason</dt>
+              <dd>{activeAdminReq.reason || '—'}</dd>
+            </dl>
 
-      {/* Pending Reporting Manager Requests */}
-      <h2 className="text-lg font-bold text-gray-800 mb-4 mt-10">
-        Pending Reporting Manager Requests ({pendingAdminRequests.length})
-      </h2>
-      <div className="bg-white rounded-xl shadow-md overflow-hidden border border-gray-100">
-        <table className="w-full text-left">
-          <thead className="bg-gray-50 border-b">
-            <tr>
-              <th className="p-4 font-semibold text-gray-600">Reporting Manager</th>
-              <th className="p-4 font-semibold text-gray-600">Category</th>
-              <th className="p-4 font-semibold text-gray-600">Reason</th>
-              <th className="p-4 font-semibold text-gray-600">Status</th>
-              <th className="p-4 font-semibold text-gray-600">Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {isLoadingAdminReqs ? (
-              <tr>
-                <td colSpan="5" className="p-4 text-center">Loading...</td>
-              </tr>
-            ) : pendingAdminRequests.length === 0 ? (
-              <tr>
-                <td colSpan="5" className="p-6 text-center text-gray-500">
-                  No pending requests from Reporting Managers.
-                </td>
-              </tr>
+            <div className="mb-2 flex items-center justify-between gap-3">
+              <p className="text-sm font-semibold">
+                Available {activeAdminReq.category_name} in {targetDeptName}{' '}
+                <span className="text-muted">({matchingAvailableAssets.length})</span>
+              </p>
+              <Button size="sm" variant="ghost" icon={IconPlus} onClick={handleToggleCreateForm}>
+                {showCreateForm ? 'Hide create form' : 'Create asset in dept'}
+              </Button>
+            </div>
+
+            {matchingAvailableAssets.length > 0 ? (
+              <Select
+                id="assignAssetSelect"
+                value={selectedAssetId}
+                onChange={(e) => setSelectedAssetId(e.target.value)}
+                aria-label="Asset to assign"
+              >
+                <option value="">Select an available asset</option>
+                {matchingAvailableAssets.map((a) => (
+                  <option key={a.asset_id} value={a.asset_id}>
+                    {a.asset_tag} ({a.serial_number || 'No SN'})
+                  </option>
+                ))}
+              </Select>
             ) : (
-              pendingAdminRequests.map((item) => {
-                const glowing = isItemGlowing(item);
-                return (
-                  <tr
-                    key={item.request_id}
-                    onClick={() => handleOpenAdminRequest(item)}
-                    className={`border-b cursor-pointer transition-all ${
-                      glowing ? 'bg-orange-50 glow-alert' : 'hover:bg-gray-50'
-                    }`}
-                  >
-                    <td className="p-4 font-medium">
-                      <span className="inline-flex items-center gap-2">
-                        {item.rm_name || activeRequester?.name || 'Reporting Manager'}
-                        {glowing && (
-                          <span className="px-2 py-0.5 text-xs font-bold rounded-full bg-orange-600 text-white glow-badge">
-                            NEW
-                          </span>
-                        )}
-                      </span>
-                    </td>
-                    <td className="p-4">{item.category_name}</td>
-                    <td className="p-4 italic">"{item.reason || '-'}"</td>
-                    <td className="p-4">{item.status}</td>
-                    <td className="p-4" onClick={(e) => e.stopPropagation()}>
-                      <button
-                        type="button"
-                        onClick={() => handleOpenAdminRequest(item)}
-                        className="bg-blue-600 text-white px-3 py-1 rounded mr-2"
-                      >
-                        Open & Assign
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleAdminRequestAction(item, 'Rejected')}
-                        className="bg-red-600 text-white px-3 py-1 rounded"
-                      >
-                        Reject
-                      </button>
-                    </td>
-                  </tr>
-                );
-              })
+              <p className="mb-3 rounded-lg border border-warning/25 bg-warning/8 px-3.5 py-3 text-sm text-warning">
+                No available <strong>{activeAdminReq.category_name}</strong> in <strong>{targetDeptName}</strong>. Create one
+                below first, then assign it.
+              </p>
             )}
-          </tbody>
-        </table>
-      </div>
 
-      {/* Specific Request Open + Check Available + Create If Missing + Assign Modal */}
-      {activeAdminReq && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
-          <div className="bg-white p-6 rounded-xl w-full max-w-lg shadow-lg">
-            <h3 className="text-xl font-bold mb-3">Admin Request Review & Assignment</h3>
-            <p className="text-sm mb-1">
-              <strong>Requester / RM:</strong>{' '}
-              {activeAdminReq.rm_name || activeRequester?.name || 'Reporting Manager'}
-            </p>
-            <p className="text-sm mb-1">
-              <strong>Department:</strong> {targetDeptName}
-            </p>
-            <p className="text-sm mb-1">
-              <strong>Category:</strong> {activeAdminReq.category_name}
-            </p>
-            <p className="text-sm mb-4">
-              <strong>Reason:</strong> "{activeAdminReq.reason || '-'}"
-            </p>
-
-            {/* Available assets check for this Department + Category */}
-            <div className="mb-4 p-3 rounded-lg bg-gray-50 border">
-              <div className="flex items-center justify-between mb-2">
-                <label
-                  htmlFor="assignAssetSelect"
-                  className="block text-sm font-semibold text-gray-700"
-                >
-                  Available {activeAdminReq.category_name} in {targetDeptName} (
-                  {matchingAvailableAssets.length})
-                </label>
-                <button
-                  type="button"
-                  onClick={handleToggleCreateForm}
-                  className="text-xs font-bold text-blue-600 hover:underline"
-                >
-                  {showCreateForm ? 'Hide Create Form' : '+ Create Asset in Dept'}
-                </button>
-              </div>
-
-              {matchingAvailableAssets.length > 0 ? (
-                <select
-                  id="assignAssetSelect"
-                  value={selectedAssetId}
-                  onChange={(e) => setSelectedAssetId(e.target.value)}
-                  className="w-full p-2 border rounded-lg bg-white text-sm"
-                >
-                  <option value="">-- Select Available Asset --</option>
-                  {matchingAvailableAssets.map((a) => (
-                    <option key={a.asset_id} value={a.asset_id}>
-                      {a.asset_tag} ({a.serial_number || 'No SN'})
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <p className="text-xs text-amber-700 bg-amber-50 p-2 rounded border border-amber-200">
-                  No available <strong>{activeAdminReq.category_name}</strong> found in{' '}
-                  <strong>{targetDeptName}</strong>. Create one below first, then assign it.
-                </p>
-              )}
-
-              {showCreateForm && (
-                <form
-                  onSubmit={handleCreateAssetForRequest}
-                  className="mt-3 pt-3 border-t space-y-2"
-                >
-                  <div className="flex items-center justify-between text-xs font-bold text-gray-700">
-                    <span>
-                      Auto-Generated Tag for {activeAdminReq.category_name} ({targetDeptName})
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setNewAsset((curr) => ({
-                          ...curr,
-                          asset_tag: buildAutoAssetTag(
-                            activeAdminReq,
-                            targetDeptName,
-                            targetDeptId,
-                            assets
-                          ),
-                        }))
-                      }
-                      className="text-blue-600 hover:underline"
-                    >
-                      Regenerate Tag
-                    </button>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <input
-                      type="text"
-                      required
-                      placeholder="Auto Tag (e.g. FIN-MON-001)"
-                      value={newAsset.asset_tag}
-                      onChange={(e) =>
-                        setNewAsset({ ...newAsset, asset_tag: e.target.value })
-                      }
-                      className="p-2 border rounded text-sm bg-white"
-                    />
-                    <input
-                      type="text"
-                      placeholder="Serial Number (optional)"
-                      value={newAsset.serial_number}
-                      onChange={(e) =>
-                        setNewAsset({ ...newAsset, serial_number: e.target.value })
-                      }
-                      className="p-2 border rounded text-sm bg-white"
-                    />
-                  </div>
+            {showCreateForm && (
+              <form onSubmit={handleCreateAssetForRequest} className="mt-2 rounded-lg border border-line p-4">
+                <div className="mb-3 flex items-center justify-between text-sm">
+                  <span className="font-semibold">
+                    New {activeAdminReq.category_name} for {targetDeptName}
+                  </span>
                   <button
-                    type="submit"
-                    disabled={isCreatingAsset}
-                    className="px-3 py-1.5 bg-blue-600 text-white rounded text-xs font-bold disabled:opacity-50"
+                    type="button"
+                    onClick={() =>
+                      setNewAsset((curr) => ({
+                        ...curr,
+                        asset_tag: buildAutoAssetTag(activeAdminReq, targetDeptName, targetDeptId, assets),
+                      }))
+                    }
+                    className="text-brand hover:underline"
                   >
-                    {isCreatingAsset ? 'Creating...' : 'Create Asset'}
+                    Regenerate tag
                   </button>
-                </form>
-              )}
-            </div>
-
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveAdminReq(null);
-                  setNewlyCreatedAsset(null);
-                }}
-                className="px-4 py-2 border rounded-lg"
-              >
-                Close
-              </button>
-              <button
-                type="button"
-                disabled={isBusy || !(selectedAssetId || newlyCreatedAsset?.asset_id)}
-                onClick={() =>
-                  handleApproveAndAssign(
-                    activeAdminReq,
-                    selectedAssetId || newlyCreatedAsset?.asset_id
-                  )
-                }
-                className="px-4 py-2 bg-green-600 text-white rounded-lg font-bold disabled:opacity-50"
-              >
-                {isUpdatingReq ? 'Assigning...' : 'Approve & Assign'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+                </div>
+                <div className="grid gap-x-3 sm:grid-cols-2">
+                  <Input
+                    label="Asset tag"
+                    required
+                    placeholder="e.g. FIN-MON-001"
+                    value={newAsset.asset_tag}
+                    onChange={(e) => setNewAsset({ ...newAsset, asset_tag: e.target.value })}
+                  />
+                  <Input
+                    label="Serial number"
+                    placeholder="Optional"
+                    value={newAsset.serial_number}
+                    onChange={(e) => setNewAsset({ ...newAsset, serial_number: e.target.value })}
+                  />
+                </div>
+                <Button type="submit" size="sm" disabled={isCreatingAsset}>
+                  {isCreatingAsset ? 'Creating…' : 'Create asset'}
+                </Button>
+              </form>
+            )}
+          </>
+        )}
+      </Modal>
     </div>
   );
 };

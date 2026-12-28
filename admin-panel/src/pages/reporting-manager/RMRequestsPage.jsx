@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   useGetPendingRequestsQuery,
   useUpdateRequestStatusMutation,
@@ -12,20 +12,44 @@ import {
   useGetMyAdminRequestsQuery,
 } from '../../features/adminRequests/adminRequestsApi';
 import {
+  useGetHistoryQuery,
   useGetFinesQuery,
   useIssueFineMutation,
 } from '../../features/history/historyApi';
+import {
+  Button,
+  Input,
+  Modal,
+  PageHeader,
+  Panel,
+  Select,
+  StatusPill,
+  Table,
+  Textarea,
+  IconCheckCircle,
+  IconFine,
+  IconPlus,
+  IconSend,
+  IconXCircle,
+} from '../../components/ui';
+import { formatDate } from '../../utils/format';
+import { notify } from '../../components/ui/notify';
 
-const buildFixedEmployeeMessage = (reqItem, categoryName, pendingList = []) => {
-  const targetReq = reqItem || pendingList[0] || null;
-  const empName =
-    targetReq?.requester_name ||
-    targetReq?.employee_name ||
-    targetReq?.name ||
-    'Employee';
-  const catLabel = categoryName || targetReq?.category_name || 'Asset';
+const getRequesterLabel = (reqItem) =>
+  reqItem?.requester_name ||
+  reqItem?.employee_name ||
+  reqItem?.name ||
+  `User #${reqItem?.employee_id || ''}`;
 
-  return `Asset needed for employee: ${empName} (${catLabel}). Please assign from central inventory.`;
+const getReqCategoryLabel = (reqItem, fallbackName = 'Asset') =>
+  reqItem?.category_name || reqItem?.asset_name || fallbackName;
+
+const buildFixedEmployeeMessage = (reqItem, categoryName) => {
+  const catLabel = getReqCategoryLabel(reqItem, categoryName || 'Asset');
+  if (reqItem) {
+    return `Asset needed for ${getRequesterLabel(reqItem)} (${catLabel}). Please assign from central inventory.`;
+  }
+  return `Asset needed for department (${catLabel}). Please assign from central inventory.`;
 };
 
 const getAssetDisplayName = (asset) => {
@@ -41,13 +65,17 @@ const getAssetDisplayName = (asset) => {
   if (cat === 'furniture') return 'Furniture';
   if (cat === 'electronics') return 'Electronics';
 
-  return asset?.category_name || asset?.asset_tag || 'Laptop';
+  return asset?.category_name || asset?.asset_tag || 'Asset';
 };
 
 const RMRequestsPage = () => {
   const { data: pendingRequests, isLoading } = useGetPendingRequestsQuery(undefined, {
     pollingInterval: 3000,
   });
+  const { data: requestHistory, refetch: refetchRequestHistory } = useGetHistoryQuery(
+    undefined,
+    { pollingInterval: 3000 }
+  );
   const { data: availableAssets } = useGetAvailableAssetsQuery(undefined, {
     pollingInterval: 3000,
   });
@@ -57,7 +85,10 @@ const RMRequestsPage = () => {
   const [updateStatus] = useUpdateRequestStatusMutation();
 
   const [sendAdminRequest] = useSendAdminRequestMutation();
-  const { data: adminRequests } = useGetMyAdminRequestsQuery(undefined, {
+  const {
+    data: adminRequests,
+    refetch: refetchMyAdminRequests,
+  } = useGetMyAdminRequestsQuery(undefined, {
     pollingInterval: 3000,
   });
 
@@ -73,13 +104,58 @@ const RMRequestsPage = () => {
 
   const [showAdminModal, setShowAdminModal] = useState(false);
   const [adminCategoryId, setAdminCategoryId] = useState('');
+  const [selectedAdminTargetReqId, setSelectedAdminTargetReqId] = useState('');
   const [fixedMessage, setFixedMessage] = useState('');
   const [extraReason, setExtraReason] = useState('');
+  const [sentRequestIds, setSentRequestIds] = useState([]);
+  const [recentActivityMap, setRecentActivityMap] = useState({});
 
   const [showFineModal, setShowFineModal] = useState(false);
   const [selectedEmployeeId, setSelectedEmployeeId] = useState('');
   const [fineAmount, setFineAmount] = useState('');
   const [fineReason, setFineReason] = useState('');
+
+  const recordActivity = (keys, timestamp = Date.now()) => {
+    setRecentActivityMap((prev) => {
+      const next = { ...prev };
+      keys.filter(Boolean).forEach((k) => {
+        next[String(k)] = timestamp;
+      });
+      return next;
+    });
+  };
+
+  const getItemActivityTime = (item) => {
+    const keys = [
+      item?.request_id,
+      item?.source_request_id,
+      item?.fine_id,
+      item?.target_employee_id && item?.category_id
+        ? `${item.target_employee_id}::${item.category_id}`
+        : null,
+      item?.employee_id && item?.category_id
+        ? `${item.employee_id}::${item.category_id}`
+        : null,
+    ].filter(Boolean);
+
+    let maxLocal = 0;
+    keys.forEach((k) => {
+      if (recentActivityMap[String(k)] && recentActivityMap[String(k)] > maxLocal) {
+        maxLocal = recentActivityMap[String(k)];
+      }
+    });
+
+    if (maxLocal > 0) return maxLocal;
+
+    const rawDate = item?.updated_at || item?.created_at || item?.request_date || item?.issued_at;
+    const parsed = rawDate ? Date.parse(rawDate) : NaN;
+    return Number.isNaN(parsed) ? 0 : parsed;
+  };
+
+  const sortLatestFirst = (list) => {
+    if (!Array.isArray(list)) return [];
+    return [...list].sort((a, b) => getItemActivityTime(b) - getItemActivityTime(a));
+  };
 
   const currentEmployeeId = localStorage.getItem('employee_id');
   const currentUser = (employees || []).find(
@@ -106,15 +182,78 @@ const RMRequestsPage = () => {
     (emp) => rmDepartmentId && String(emp.department_id) === String(rmDepartmentId)
   );
 
-  const fineLogs = (Array.isArray(finesData) ? finesData : []).map((f) => ({
-    id: f.fine_id,
-    title: `Fine (Rs. ${f.amount}) for ${f.employee_name || 'Employee'} (${
-      f.employee_department_name || currentUserDeptName
-    }) — Issued by ${f.issued_by_name || currentManagerName}`,
-    details: `Employee: ${f.employee_name || '-'} | Dept: ${
-      f.employee_department_name || currentUserDeptName
-    } | Amount: Rs. ${f.amount} | Reason: ${f.reason || '-'}`,
-  }));
+  const matchingCategoryAssets = useMemo(() => {
+    if (!selectedReq?.category_id || !Array.isArray(availableAssets)) return [];
+    return availableAssets.filter(
+      (asset) =>
+        String(asset.category_id) === String(selectedReq.category_id) &&
+        String(asset.status || 'Available').trim().toLowerCase() === 'available'
+    );
+  }, [selectedReq, availableAssets]);
+
+  const alreadySentMeta = useMemo(() => {
+    const bySourceId = new Set(sentRequestIds.map(String));
+    const byEmpAndCat = new Set();
+
+    if (Array.isArray(adminRequests)) {
+      adminRequests.forEach((ar) => {
+        const st = String(ar.status || '').trim().toLowerCase();
+        if (st === 'rejected' || st === 'cancelled') return;
+
+        if (ar.source_request_id) {
+          bySourceId.add(String(ar.source_request_id));
+        }
+        if (ar.target_employee_id && ar.category_id) {
+          byEmpAndCat.add(`${String(ar.target_employee_id)}::${String(ar.category_id)}`);
+        }
+      });
+    }
+
+    return { bySourceId, byEmpAndCat };
+  }, [adminRequests, sentRequestIds]);
+
+  const isRequestAlreadySent = (reqItem) => {
+    if (!reqItem) return false;
+    if (reqItem.request_id && alreadySentMeta.bySourceId.has(String(reqItem.request_id))) {
+      return true;
+    }
+    if (reqItem.employee_id && reqItem.category_id) {
+      const key = `${String(reqItem.employee_id)}::${String(reqItem.category_id)}`;
+      if (alreadySentMeta.byEmpAndCat.has(key)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const allUnsentPendingRequests = useMemo(() => {
+    if (!Array.isArray(pendingRequests)) return [];
+    return sortLatestFirst(pendingRequests.filter((r) => !isRequestAlreadySent(r)));
+  }, [pendingRequests, alreadySentMeta, recentActivityMap]);
+
+  const orderedAdminRequests = useMemo(
+    () => sortLatestFirst(adminRequests),
+    [adminRequests, recentActivityMap]
+  );
+
+  const orderedRequestHistory = useMemo(
+    () => sortLatestFirst(Array.isArray(requestHistory) ? requestHistory : []),
+    [requestHistory, recentActivityMap]
+  );
+
+  const fineLogs = useMemo(
+    () =>
+      sortLatestFirst(finesData).map((f) => ({
+        id: f.fine_id,
+        title: `Fine (Rs. ${f.amount}) for ${f.employee_name || 'Employee'} (${
+          f.employee_department_name || currentUserDeptName
+        }) — Issued by ${f.issued_by_name || currentManagerName}`,
+        details: `Employee: ${f.employee_name || '-'} | Dept: ${
+          f.employee_department_name || currentUserDeptName
+        } | Amount: Rs. ${f.amount} | Reason: ${f.reason || '-'}`,
+      })),
+    [finesData, currentUserDeptName, currentManagerName, recentActivityMap]
+  );
 
   const isCategoryAvailableInDept = (categoryId) => {
     if (!categoryId || !Array.isArray(availableAssets)) return false;
@@ -125,75 +264,133 @@ const RMRequestsPage = () => {
     );
   };
 
-  const openAdminRequestModal = (reqItem = null) => {
-    const baseReq = reqItem || pendingRequests?.[0] || null;
+  const applySelectedAdminTarget = (targetReq) => {
+    if (!targetReq) {
+      setSelectedReq(null);
+      setAdminCategoryId('');
+      setSelectedAdminTargetReqId('');
+      setFixedMessage('');
+      return;
+    }
+
     const matchedCategory =
-      categories?.find((c) => String(c.category_id) === String(baseReq?.category_id)) ||
-      categories?.[0] ||
+      categories?.find((c) => String(c.category_id) === String(targetReq.category_id)) || null;
+    const catId = targetReq.category_id || matchedCategory?.category_id || '';
+    const catName = matchedCategory?.category_name || targetReq.category_name || 'Asset';
+
+    setSelectedReq(targetReq);
+    setAdminCategoryId(catId);
+    setSelectedAdminTargetReqId(String(targetReq.request_id));
+    setFixedMessage(buildFixedEmployeeMessage(targetReq, catName));
+  };
+
+  const openAdminRequestModal = (reqItem = null) => {
+    const initialTarget =
+      (reqItem && !isRequestAlreadySent(reqItem) ? reqItem : null) ||
+      allUnsentPendingRequests[0] ||
       null;
 
-    const initialCatId = baseReq?.category_id || matchedCategory?.category_id || '';
-    const initialCatName = matchedCategory?.category_name || baseReq?.category_name || 'Asset';
-
-    setSelectedReq(baseReq);
-    setAdminCategoryId(initialCatId);
-    setFixedMessage(buildFixedEmployeeMessage(baseReq, initialCatName, pendingRequests));
+    applySelectedAdminTarget(initialTarget);
     setExtraReason('');
     setShowAdminModal(true);
   };
 
-  const handleAdminCategoryChange = (e) => {
-    const nextCatId = e.target.value;
-    setAdminCategoryId(nextCatId);
-    const matchedCategory = categories?.find((c) => String(c.category_id) === String(nextCatId));
-    setFixedMessage(
-      buildFixedEmployeeMessage(selectedReq, matchedCategory?.category_name, pendingRequests)
-    );
+  const handleTargetRequestChange = (e) => {
+    const chosenId = e.target.value;
+    const foundReq =
+      allUnsentPendingRequests.find((r) => String(r.request_id) === String(chosenId)) || null;
+    applySelectedAdminTarget(foundReq);
   };
 
   const handleApprove = async (e) => {
     e.preventDefault();
     if (!selectedAssetId) {
-      alert('Please select an asset to assign');
+      notify.warning('Please select a matching asset to assign');
       return;
     }
+
+    const chosenAsset = matchingCategoryAssets.find(
+      (a) => String(a.asset_id) === String(selectedAssetId)
+    );
+    if (!chosenAsset) {
+      notify.warning('Selected asset does not match the requested category. Category cannot be changed.');
+      return;
+    }
+
     try {
       await updateStatus({
         id: selectedReq.request_id,
         data: { status: 'Approved', manager_comment: rmComment, asset_id: selectedAssetId },
       }).unwrap();
 
-      alert('Request Approved & Asset Assigned!');
+      recordActivity([
+        selectedReq.request_id,
+        selectedReq.employee_id && selectedReq.category_id
+          ? `${selectedReq.employee_id}::${selectedReq.category_id}`
+          : null,
+      ]);
+
+      await refetchRequestHistory();
+      notify.success('Request Approved & Matching Asset Assigned!');
       setShowModal(false);
     } catch (err) {
-      alert(err?.data?.error || 'Failed');
+      notify.error(err?.data?.error || 'Failed');
     }
   };
 
-  const handleReject = async (id) => {
-    const reason = window.prompt('Enter rejection reason:');
+  const handleReject = async (reqRowOrId) => {
+    const targetObj =
+      typeof reqRowOrId === 'object' && reqRowOrId !== null
+        ? reqRowOrId
+        : (pendingRequests || []).find((r) => String(r.request_id) === String(reqRowOrId)) || {
+            request_id: reqRowOrId,
+          };
+
+    const reason = window.prompt('Enter rejection reason (optional):');
     if (reason !== null) {
+      const trimmed = reason.trim();
+      const rmCommentText = trimmed
+        ? `Rejected by Reporting Manager (${trimmed})`
+        : 'Rejected by Reporting Manager';
+
       try {
         await updateStatus({
-          id,
-          data: { status: 'Rejected', manager_comment: reason },
+          id: targetObj.request_id,
+          data: { status: 'Rejected', manager_comment: rmCommentText },
         }).unwrap();
-        alert('Rejected!');
+
+        recordActivity([
+          targetObj.request_id,
+          targetObj.employee_id && targetObj.category_id
+            ? `${targetObj.employee_id}::${targetObj.category_id}`
+            : null,
+        ]);
+
+        await Promise.all([refetchMyAdminRequests(), refetchRequestHistory()]);
+        notify.success('Rejected by Reporting Manager!');
       } catch (err) {
-        alert(err?.data?.error || 'Failed to reject request');
+        notify.error(err?.data?.error || 'Failed to reject request');
       }
     }
   };
 
   const handleAdminRequest = async (e) => {
     e.preventDefault();
-    if (!adminCategoryId) {
-      alert('Please select a category');
+    const targetItem =
+      selectedReq ||
+      allUnsentPendingRequests.find(
+        (r) => String(r.request_id) === String(selectedAdminTargetReqId)
+      ) ||
+      null;
+
+    const effectiveCatId = adminCategoryId || targetItem?.category_id || '';
+    if (!effectiveCatId) {
+      notify.warning('Please select a pending request');
       return;
     }
 
-    if (isCategoryAvailableInDept(adminCategoryId)) {
-      alert(
+    if (isCategoryAvailableInDept(effectiveCatId)) {
+      notify.warning(
         'An asset in this category already exists as available in your department. You cannot request it from Admin—please select and assign it from your available department assets.'
       );
       return;
@@ -204,391 +401,371 @@ const RMRequestsPage = () => {
       : fixedMessage;
 
     try {
-      await sendAdminRequest({
-        category_id: adminCategoryId,
+      const created = await sendAdminRequest({
+        category_id: effectiveCatId,
         reason: combinedReason,
-        request_id: selectedReq?.request_id || null,
-        employee_id: selectedReq?.employee_id || null,
+        request_id: targetItem?.request_id || null,
+        employee_id: targetItem?.employee_id || null,
       }).unwrap();
 
-      alert('Request sent to Admin!');
-      setShowAdminModal(false);
+      if (targetItem?.request_id) {
+        setSentRequestIds((prev) =>
+          prev.includes(targetItem.request_id) ? prev : [...prev, targetItem.request_id]
+        );
+      }
+
+      recordActivity([
+        created?.data?.request_id,
+        targetItem?.request_id,
+        targetItem?.employee_id && effectiveCatId
+          ? `${targetItem.employee_id}::${effectiveCatId}`
+          : null,
+      ]);
+
+      await refetchMyAdminRequests();
+
+      notify.success('Request sent to Admin!');
       setExtraReason('');
+      setShowAdminModal(false);
     } catch (err) {
-      alert(err?.data?.error || 'Failed');
+      notify.error(err?.data?.error || 'Failed');
     }
   };
 
   const handleIssueFine = async (e) => {
     e.preventDefault();
     if (!selectedEmployeeId || !fineAmount) {
-      alert('Please select a department member and enter fine amount');
+      notify.warning('Please select a department member and enter fine amount');
       return;
     }
 
     try {
-      await issueFine({
+      const res = await issueFine({
         employee_id: selectedEmployeeId,
         amount: Number(fineAmount),
         reason: fineReason.trim() || '-',
       }).unwrap();
 
+      recordActivity([res?.fine_id || res?.data?.fine_id]);
       setSelectedEmployeeId('');
       setFineAmount('');
       setFineReason('');
       setShowFineModal(false);
-      alert('Fine issued and saved.');
+      notify.success('Fine issued and saved.');
     } catch (err) {
-      alert(err?.data?.error || 'Failed to issue fine');
+      notify.error(err?.data?.error || 'Failed to issue fine');
     }
   };
 
+  const pendingList = Array.isArray(pendingRequests) ? pendingRequests : [];
+
+  const pendingColumns = [
+    {
+      key: 'requester',
+      label: 'Requester',
+      render: (req) => (
+        <div className="flex flex-col gap-1">
+          <span className="font-semibold">{req.requester_name}</span>
+          {isRequestAlreadySent(req) && (
+            <StatusPill tone="info" className="self-start">
+              Sent to Admin
+            </StatusPill>
+          )}
+        </div>
+      ),
+    },
+    { key: 'category_name', label: 'Category' },
+    { key: 'reason', label: 'Employee reason', render: (req) => <span className="text-muted">{req.reason || '—'}</span> },
+    {
+      key: 'manager_comment',
+      label: 'Manager comment',
+      render: (req) => <span className="text-sm text-muted">{req.manager_comment || '—'}</span>,
+    },
+    { key: 'request_date', label: 'Requested', render: (req) => formatDate(req.request_date), className: 'whitespace-nowrap' },
+  ];
+
+  const adminColumns = [
+    { key: 'category_name', label: 'Category', className: 'font-semibold' },
+    { key: 'target', label: 'For', render: (ar) => ar.target_employee_name || <span className="text-muted">Department</span> },
+    { key: 'reason', label: 'Reason', className: 'max-w-sm', render: (ar) => <span className="line-clamp-2 text-muted">{ar.reason || '—'}</span> },
+    { key: 'status', label: 'Status', render: (ar) => <StatusPill status={ar.status} /> },
+    { key: 'admin_comment', label: 'Admin comment', render: (ar) => <span className="text-sm text-muted">{ar.admin_comment || '—'}</span> },
+  ];
+
+  const historyColumns = [
+    { key: 'requester_name', label: 'Requester', className: 'font-semibold' },
+    { key: 'category_name', label: 'Category' },
+    { key: 'status', label: 'Status', render: (item) => <StatusPill status={item.status} /> },
+    {
+      key: 'comment',
+      label: 'RM comment',
+      render: (item) => <span className="text-sm text-muted">{item.rm_comment || item.manager_comment || '—'}</span>,
+    },
+  ];
+
+  const fineColumns = [
+    { key: 'title', label: 'Fine', className: 'font-medium' },
+    { key: 'details', label: 'Details', render: (f) => <span className="text-sm text-muted">{f.details || '—'}</span> },
+  ];
+
   return (
-    <div className="p-6 relative">
-      <div className="flex flex-wrap justify-between items-center gap-3 mb-6">
-        <div>
-          <h1 className="text-2xl font-bold">Manager Requests</h1>
-          <p className="text-sm text-gray-500">
-            Department: <strong>{currentUserDeptName}</strong>
-          </p>
-        </div>
-        <div className="flex gap-3">
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedEmployeeId('');
-              setShowFineModal(true);
-            }}
-            className="bg-red-600 text-white px-4 py-2 rounded-lg hover:bg-red-700 font-semibold"
-          >
-            + Issue Fine
-          </button>
-          <button
-            type="button"
-            onClick={() => openAdminRequestModal(pendingRequests?.[0] || null)}
-            className="bg-orange-600 text-white px-4 py-2 rounded-lg hover:bg-orange-700 font-semibold"
-          >
-            + Request Asset from Admin
-          </button>
-        </div>
-      </div>
+    <div>
+      <PageHeader
+        eyebrow="Reporting manager"
+        title="Requests"
+        description={`Approve requests your managers forwarded and assign a matching asset, or ask Admin for one. Department: ${currentUserDeptName}.`}
+        actions={
+          <>
+            <Button
+              size="lg"
+              variant="secondary"
+              icon={IconFine}
+              className="text-danger!"
+              onClick={() => {
+                setSelectedEmployeeId('');
+                setShowFineModal(true);
+              }}
+            >
+              Issue fine
+            </Button>
+            <Button size="lg" icon={IconPlus} onClick={() => openAdminRequestModal(allUnsentPendingRequests[0] || null)}>
+              Request asset from Admin
+            </Button>
+          </>
+        }
+      />
 
-      <div className="bg-white rounded-xl shadow-md overflow-hidden border border-gray-100 mb-6">
-        <table className="w-full text-left">
-          <thead className="bg-gray-50 border-b">
-            <tr>
-              <th className="p-4 font-semibold text-gray-600">Requester</th>
-              <th className="p-4 font-semibold text-gray-600">Category</th>
-              <th className="p-4 font-semibold text-gray-600">Employee Reason</th>
-              <th className="p-4 font-semibold text-gray-600">Manager Comment</th>
-              <th className="p-4 font-semibold text-gray-600">Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {isLoading ? (
-              <tr><td colSpan="5" className="p-4 text-center">Loading...</td></tr>
-            ) : pendingRequests?.length === 0 ? (
-              <tr><td colSpan="5" className="p-6 text-center text-gray-500">No pending requests.</td></tr>
-            ) : (
-              pendingRequests?.map((req) => (
-                <tr key={req.request_id} className="border-b hover:bg-gray-50">
-                  <td className="p-4 font-medium">{req.requester_name}</td>
-                  <td className="p-4">{req.category_name}</td>
-                  <td className="p-4 italic">"{req.reason || '-'}"</td>
-                  <td className="p-4 text-sm text-gray-500 italic">{req.manager_comment ? `"${req.manager_comment}"` : '-'}</td>
-                  <td className="p-4">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedReq(req);
-                        setSelectedAssetId('');
-                        setRmComment('Approved by Reporting Manager');
-                        setShowModal(true);
-                      }}
-                      className="bg-green-600 text-white px-3 py-1 rounded mr-2"
-                    >
-                      Approve
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleReject(req.request_id)}
-                      className="bg-red-600 text-white px-3 py-1 rounded"
-                    >
-                      Reject
-                    </button>
-                  </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
+      <Panel
+        className="mb-6"
+        title="Waiting for your decision"
+        subtitle={isLoading ? 'Loading…' : `${pendingList.length} request${pendingList.length === 1 ? '' : 's'} approved by managers`}
+      >
+        <Table
+          columns={pendingColumns}
+          data={isLoading ? [] : pendingList}
+          rowKey={(req) => req.request_id}
+          emptyText={isLoading ? 'Loading…' : 'No pending requests.'}
+          actions={(req) => (
+            <>
+              <Button
+                size="sm"
+                variant="success"
+                icon={IconCheckCircle}
+                onClick={() => {
+                  setSelectedReq(req);
+                  setSelectedAssetId('');
+                  setRmComment('Approved by Reporting Manager');
+                  setShowModal(true);
+                }}
+              >
+                Approve
+              </Button>
+              <Button size="sm" variant="danger-ghost" icon={IconXCircle} onClick={() => handleReject(req)}>
+                Reject
+              </Button>
+            </>
+          )}
+        />
+      </Panel>
 
-      {/* My Admin Requests */}
-      {adminRequests?.length > 0 && (
-        <div className="bg-white rounded-xl shadow-md overflow-hidden border border-gray-100 mb-6">
-          <div className="p-4 bg-orange-50 border-b">
-            <h2 className="font-bold text-orange-800">My Requests to Admin</h2>
-          </div>
-          <table className="w-full text-left">
-            <thead className="bg-gray-50 border-b">
-              <tr>
-                <th className="p-4 font-semibold text-gray-600">Category</th>
-                <th className="p-4 font-semibold text-gray-600">Reason</th>
-                <th className="p-4 font-semibold text-gray-600">Status</th>
-                <th className="p-4 font-semibold text-gray-600">Admin Comment</th>
-              </tr>
-            </thead>
-            <tbody>
-              {adminRequests.map((ar) => (
-                <tr key={ar.request_id} className="border-b hover:bg-gray-50">
-                  <td className="p-4">{ar.category_name}</td>
-                  <td className="p-4 italic">"{ar.reason || '-'}"</td>
-                  <td className="p-4">
-                    <span
-                      className={`px-2 py-1 rounded-full text-xs font-bold ${
-                        ar.status === 'Approved'
-                          ? 'bg-green-100 text-green-700'
-                          : ar.status === 'Rejected'
-                          ? 'bg-red-100 text-red-700'
-                          : 'bg-yellow-100 text-yellow-700'
-                      }`}
-                    >
-                      {ar.status}
-                    </span>
-                  </td>
-                  <td className="p-4 text-sm text-gray-500 italic">{ar.admin_comment ? `"${ar.admin_comment}"` : '-'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+      {orderedAdminRequests.length > 0 && (
+        <Panel className="mb-6" title="My requests to Admin" subtitle="Assets you asked Admin for, newest first.">
+          <Table columns={adminColumns} data={orderedAdminRequests} rowKey={(ar) => ar.request_id} />
+        </Panel>
       )}
 
-      {/* Fine Updates & History */}
-      <div className="bg-white rounded-xl shadow-md overflow-hidden border border-gray-100 mb-6">
-        <div className="p-4 bg-red-50 border-b">
-          <h2 className="font-bold text-red-800">Fine Updates &amp; History</h2>
-        </div>
-        <table className="w-full text-left">
-          <thead className="bg-gray-50 border-b">
-            <tr>
-              <th className="p-4 font-semibold text-gray-600">Fine Update</th>
-              <th className="p-4 font-semibold text-gray-600">Details</th>
-            </tr>
-          </thead>
-          <tbody>
-            {fineLogs.length === 0 ? (
-              <tr>
-                <td colSpan="2" className="p-6 text-center text-gray-500">
-                  No fine updates yet.
-                </td>
-              </tr>
-            ) : (
-              fineLogs.map((fineItem, index) => (
-                <tr key={fineItem.id ?? index} className="border-b hover:bg-gray-50">
-                  <td className="p-4 font-medium">{fineItem.title}</td>
-                  <td className="p-4 text-sm text-gray-600">{fineItem.details || '-'}</td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
+      {orderedRequestHistory.length > 0 && (
+        <Panel className="mb-6" title="Processed requests" subtitle="Requests you approved or rejected.">
+          <Table columns={historyColumns} data={orderedRequestHistory} rowKey={(item) => item.request_id} />
+        </Panel>
+      )}
+
+      <Panel title="Fines" subtitle="Fines issued in your department.">
+        <Table
+          columns={fineColumns}
+          data={fineLogs}
+          rowKey={(f, index) => f.id ?? index}
+          emptyText="No fine updates yet."
+        />
+      </Panel>
 
       {/* APPROVE MODAL */}
-      {showModal && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
-          <div className="bg-white p-6 rounded-xl w-full max-w-md">
-            <h2 className="text-xl font-bold mb-4">Approve & Assign Asset</h2>
-            <div className="mb-4 p-3 bg-gray-50 rounded-lg">
-              <p className="text-sm"><strong>For:</strong> {selectedReq?.requester_name}</p>
-              <p className="text-sm"><strong>Category:</strong> {selectedReq?.category_name}</p>
-              <p className="text-sm"><strong>Employee Reason:</strong> "{selectedReq?.reason || '-'}"</p>
-            </div>
-            <form onSubmit={handleApprove}>
-              <label htmlFor="approveAssetSelect" className="block text-sm mb-2 font-semibold">
-                Select Asset to Assign
-              </label>
-              <select
-                id="approveAssetSelect"
-                name="asset_id"
-                autoComplete="off"
-                required
-                value={selectedAssetId}
-                onChange={(e) => setSelectedAssetId(e.target.value)}
-                className="w-full p-2 border rounded-lg mb-4"
-              >
-                <option value="">-- Choose Asset --</option>
-                {availableAssets?.length === 0 && (
-                  <option disabled value="">No assets available in your department — request from Admin</option>
-                )}
-                {availableAssets?.map((asset) => (
-                  <option key={asset.asset_id} value={asset.asset_id}>
-                    {getAssetDisplayName(asset)}
-                  </option>
-                ))}
-              </select>
-
-              <label htmlFor="rmCommentTextarea" className="block text-sm mb-2 font-semibold">
-                Your Comment (RM)
-              </label>
-              <textarea
-                id="rmCommentTextarea"
-                name="manager_comment"
-                autoComplete="off"
-                value={rmComment}
-                onChange={(e) => setRmComment(e.target.value)}
-                className="w-full p-2 border rounded-lg mb-4 h-20"
-              />
-
-              <div className="flex justify-end gap-3">
-                <button type="button" onClick={() => setShowModal(false)} className="px-4 py-2 border rounded-lg">Cancel</button>
-                <button type="submit" className="px-4 py-2 bg-green-600 text-white rounded-lg font-bold">Confirm Approve</button>
-              </div>
-            </form>
+      <Modal open={showModal} onClose={() => setShowModal(false)} title="Approve & assign asset">
+        <dl className="mb-5 grid grid-cols-[max-content_1fr] gap-x-4 gap-y-2 rounded-lg bg-canvas p-4 text-sm">
+          <dt className="text-muted">For</dt>
+          <dd className="font-semibold">{selectedReq?.requester_name}</dd>
+          <dt className="text-muted">Category</dt>
+          <dd className="font-medium">{selectedReq?.category_name} (cannot be changed)</dd>
+          <dt className="text-muted">Employee reason</dt>
+          <dd>{selectedReq?.reason || '—'}</dd>
+        </dl>
+        <form onSubmit={handleApprove}>
+          <Select
+            id="approveAssetSelect"
+            name="asset_id"
+            autoComplete="off"
+            required
+            label={`${selectedReq?.category_name || 'Matching'} asset to assign`}
+            value={selectedAssetId}
+            onChange={(e) => setSelectedAssetId(e.target.value)}
+            hint={
+              matchingCategoryAssets.length === 0
+                ? `No available ${selectedReq?.category_name || 'category'} assets in your department — request one from Admin.`
+                : undefined
+            }
+          >
+            <option value="">Choose {selectedReq?.category_name || 'asset'}</option>
+            {matchingCategoryAssets.map((asset) => (
+              <option key={asset.asset_id} value={asset.asset_id}>
+                {getAssetDisplayName(asset)} ({asset.asset_tag || asset.asset_id})
+              </option>
+            ))}
+          </Select>
+          <Textarea
+            id="rmCommentTextarea"
+            name="manager_comment"
+            autoComplete="off"
+            label="Your comment (RM)"
+            value={rmComment}
+            onChange={(e) => setRmComment(e.target.value)}
+          />
+          <div className="mt-4 flex justify-end gap-3">
+            <Button variant="secondary" onClick={() => setShowModal(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="success">
+              Confirm approve
+            </Button>
           </div>
-        </div>
-      )}
+        </form>
+      </Modal>
 
       {/* ADMIN REQUEST MODAL */}
-      {showAdminModal && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
-          <div className="bg-white p-6 rounded-xl w-full max-w-md">
-            <h2 className="text-xl font-bold mb-4">Request Asset from Admin</h2>
-            <p className="text-sm text-gray-600 mb-4">Admin will assign an asset from central inventory to your department.</p>
-            <form onSubmit={handleAdminRequest}>
-              <label htmlFor="adminCategorySelect" className="block text-sm font-semibold mb-2">
-                Category
-              </label>
-              <select
-                id="adminCategorySelect"
-                name="category_id"
-                autoComplete="off"
-                required
-                value={adminCategoryId}
-                onChange={handleAdminCategoryChange}
-                className="w-full p-2 border rounded-lg mb-4"
-              >
-                <option value="">-- Select Category --</option>
-                {categories?.map((c) => (
-                  <option key={c.category_id} value={c.category_id}>{c.category_name}</option>
-                ))}
-              </select>
-
-              <label htmlFor="adminFixedMessageInput" className="block text-sm font-semibold mb-2">
-                Auto Message (Unchanged)
-              </label>
-              <input
-                id="adminFixedMessageInput"
-                name="fixed_message"
-                autoComplete="off"
-                type="text"
-                readOnly
-                value={fixedMessage}
-                className="w-full p-2 rounded-lg mb-4 border bg-gray-100 text-gray-700 text-sm"
-              />
-
-              <label htmlFor="adminExtraReasonTextarea" className="block text-sm font-semibold mb-2">
-                Extra Reason (Optional)
-              </label>
-              <textarea
-                id="adminExtraReasonTextarea"
-                name="extra_reason"
-                autoComplete="off"
-                value={extraReason}
-                onChange={(e) => setExtraReason(e.target.value)}
-                className="w-full p-2 rounded-lg mb-4 h-20 border"
-                placeholder="Write any additional reason below..."
-              />
-
-              <div className="flex justify-end gap-3">
-                <button type="button" onClick={() => setShowAdminModal(false)} className="px-4 py-2 border rounded-lg">Cancel</button>
-                <button type="submit" className="px-4 py-2 bg-orange-600 text-white rounded-lg font-bold">Send Request</button>
-              </div>
-            </form>
+      <Modal
+        open={showAdminModal}
+        onClose={() => setShowAdminModal(false)}
+        title="Request asset from Admin"
+        description="Admin will assign an asset from central inventory to your department."
+      >
+        <form onSubmit={handleAdminRequest}>
+          <Select
+            id="adminTargetRequestSelect"
+            name="target_request"
+            autoComplete="off"
+            required
+            label={`Pending requests (${allUnsentPendingRequests.length})`}
+            value={selectedAdminTargetReqId}
+            onChange={handleTargetRequestChange}
+          >
+            <option value="">Select request</option>
+            {allUnsentPendingRequests.map((r) => (
+              <option key={r.request_id} value={String(r.request_id)}>
+                {getRequesterLabel(r)} — {getReqCategoryLabel(r)} ("{r.reason || '-'}")
+              </option>
+            ))}
+          </Select>
+          <Select
+            id="adminCategorySelect"
+            name="category_id"
+            autoComplete="off"
+            required
+            disabled
+            label="Category (unchanged)"
+            value={adminCategoryId}
+            onChange={() => {}}
+          >
+            <option value="">Locked to the selected request</option>
+            {categories?.map((c) => (
+              <option key={c.category_id} value={c.category_id}>
+                {c.category_name}
+              </option>
+            ))}
+          </Select>
+          <Input
+            id="adminFixedMessageInput"
+            name="fixed_message"
+            autoComplete="off"
+            label="Auto message (unchanged)"
+            readOnly
+            value={fixedMessage}
+            className="bg-canvas! text-muted!"
+          />
+          <Textarea
+            id="adminExtraReasonTextarea"
+            name="extra_reason"
+            autoComplete="off"
+            label="Extra reason (optional)"
+            value={extraReason}
+            onChange={(e) => setExtraReason(e.target.value)}
+            placeholder="Write any additional reason…"
+          />
+          <div className="mt-4 flex justify-end gap-3">
+            <Button variant="secondary" onClick={() => setShowAdminModal(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" icon={IconSend} disabled={!selectedAdminTargetReqId}>
+              Send request
+            </Button>
           </div>
-        </div>
-      )}
+        </form>
+      </Modal>
 
       {/* ISSUE FINE MODAL */}
-      {showFineModal && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
-          <div className="bg-white p-6 rounded-xl w-full max-w-md">
-            <h2 className="text-xl font-bold mb-1">Issue Fine</h2>
-            <p className="text-xs text-gray-500 mb-4">
-              Department: <strong>{currentUserDeptName}</strong>
-            </p>
-            <form onSubmit={handleIssueFine}>
-              <label htmlFor="finedEmployeeSelect" className="block text-sm font-semibold mb-2">
-                {currentUserDeptName} Members
-              </label>
-              <select
-                id="finedEmployeeSelect"
-                name="employee_id"
-                autoComplete="off"
-                required
-                value={selectedEmployeeId}
-                onChange={(e) => setSelectedEmployeeId(e.target.value)}
-                className="w-full p-2 border rounded-lg mb-3"
-              >
-                <option value="">-- Select Member --</option>
-                {departmentEmployees.map((emp) => (
-                  <option key={emp.employee_id} value={emp.employee_id}>
-                    {emp.name} ({getEmpDeptName(emp)})
-                    {emp.designation ? ` — ${emp.designation}` : ''}
-                  </option>
-                ))}
-              </select>
-
-              <label htmlFor="fineAmountInput" className="block text-sm font-semibold mb-2">
-                Fine Amount
-              </label>
-              <input
-                id="fineAmountInput"
-                name="fineAmount"
-                autoComplete="off"
-                type="number"
-                required
-                value={fineAmount}
-                onChange={(e) => setFineAmount(e.target.value)}
-                className="w-full p-2 border rounded-lg mb-3"
-                placeholder="Enter amount"
-              />
-
-              <label htmlFor="fineReasonTextarea" className="block text-sm font-semibold mb-2">
-                Reason
-              </label>
-              <textarea
-                id="fineReasonTextarea"
-                name="fineReason"
-                autoComplete="off"
-                value={fineReason}
-                onChange={(e) => setFineReason(e.target.value)}
-                className="w-full p-2 border rounded-lg mb-4 h-20"
-                placeholder="Reason for fine..."
-              />
-
-              <div className="flex justify-end gap-3">
-                <button
-                  type="button"
-                  onClick={() => setShowFineModal(false)}
-                  className="px-4 py-2 border rounded-lg"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={isIssuingFine}
-                  className="px-4 py-2 bg-red-600 text-white rounded-lg font-bold disabled:opacity-50"
-                >
-                  {isIssuingFine ? 'Submitting...' : 'Submit Fine'}
-                </button>
-              </div>
-            </form>
+      <Modal
+        open={showFineModal}
+        onClose={() => setShowFineModal(false)}
+        title="Issue fine"
+        description={`Department: ${currentUserDeptName}`}
+      >
+        <form onSubmit={handleIssueFine}>
+          <Select
+            id="finedEmployeeSelect"
+            name="employee_id"
+            autoComplete="off"
+            required
+            label={`${currentUserDeptName} members`}
+            value={selectedEmployeeId}
+            onChange={(e) => setSelectedEmployeeId(e.target.value)}
+          >
+            <option value="">Select member</option>
+            {departmentEmployees.map((emp) => (
+              <option key={emp.employee_id} value={emp.employee_id}>
+                {emp.name} ({getEmpDeptName(emp)})
+                {emp.designation ? ` — ${emp.designation}` : ''}
+              </option>
+            ))}
+          </Select>
+          <Input
+            id="fineAmountInput"
+            name="fineAmount"
+            autoComplete="off"
+            type="number"
+            required
+            min="1"
+            label="Fine amount (Rs.)"
+            value={fineAmount}
+            onChange={(e) => setFineAmount(e.target.value)}
+            placeholder="Enter amount"
+          />
+          <Textarea
+            id="fineReasonTextarea"
+            name="fineReason"
+            autoComplete="off"
+            label="Reason"
+            value={fineReason}
+            onChange={(e) => setFineReason(e.target.value)}
+            placeholder="Reason for fine…"
+          />
+          <div className="mt-4 flex justify-end gap-3">
+            <Button variant="secondary" onClick={() => setShowFineModal(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="danger" disabled={isIssuingFine}>
+              {isIssuingFine ? 'Submitting…' : 'Submit fine'}
+            </Button>
           </div>
-        </div>
-      )}
+        </form>
+      </Modal>
     </div>
   );
 };

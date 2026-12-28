@@ -1,5 +1,12 @@
-
-
 # Ignore node_modules
 node_modules/
+
+# Secrets - never upload
 .env
+
+# Local backups - keep on this PC only
+_backup_before_redesign/
+*.bak
+asset_db_backup__.sql
+backup_before_team_db.sql
+backup_old_db.sql
