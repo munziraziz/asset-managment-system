@@ -45,10 +45,28 @@ const EMPTY_FORM = {
   department_id: '',
   role_name: 'Employee',
   manager_id: '',
-  reporting_manager_id: '',
+  asset_admin_id: '',
 };
 
-const ROLE_TONE = { Admin: 'danger', 'Reporting Manager': 'brand', Manager: 'info', Employee: 'neutral' };
+const ROLE_TONE = {
+  'Super Admin': 'danger',
+  'Asset Admin': 'brand',
+  Manager: 'info',
+  Employee: 'neutral',
+  Procurement: 'warning',
+  'Finance Manager': 'success',
+  'Senior Management': 'danger',
+};
+
+const ALL_ROLES = [
+  'Employee',
+  'Manager',
+  'Asset Admin',
+  'Procurement',
+  'Finance Manager',
+  'Senior Management',
+  'Super Admin',
+];
 
 const EmployeesPage = () => {
   const { data: employees, isLoading } = useGetEmployeesQuery();
@@ -86,21 +104,9 @@ const EmployeesPage = () => {
     }
   };
 
-  const resetForm = () => {
-    setFormData(EMPTY_FORM);
-  };
-
-  const openCreate = () => {
-    setEditId(null);
-    resetForm();
-    setShowForm(true);
-  };
-
-  const closeForm = () => {
-    setShowForm(false);
-    setEditId(null);
-    resetForm();
-  };
+  const resetForm = () => setFormData(EMPTY_FORM);
+  const openCreate = () => { setEditId(null); resetForm(); setShowForm(true); };
+  const closeForm = () => { setShowForm(false); setEditId(null); resetForm(); };
 
   const handleEdit = (emp) => {
     setFormData({
@@ -116,7 +122,7 @@ const EmployeesPage = () => {
       department_id: emp.department_id || '',
       role_name: emp.role_name || 'Employee',
       manager_id: emp.manager_id || '',
-      reporting_manager_id: emp.reporting_manager_id || '',
+      asset_admin_id: emp.asset_admin_id || '',
     });
     setEditId(emp.employee_id);
     setShowForm(true);
@@ -145,8 +151,15 @@ const EmployeesPage = () => {
     }
   };
 
-  // Filter employees to show only those who can be reporting managers
-  const possibleReportingManagers = employees?.filter((emp) => emp.role_name === 'Manager' || emp.role_name === 'Admin');
+  // Possible Asset Admin assignees: Asset Admin, Super Admin
+  const possibleAssetAdmins = employees?.filter(
+    (emp) => emp.role_name === 'Asset Admin' || emp.role_name === 'Super Admin'
+  );
+
+  // Possible managers: Manager, Asset Admin, Super Admin
+  const possibleManagers = employees?.filter(
+    (emp) => ['Manager', 'Asset Admin', 'Super Admin'].includes(emp.role_name)
+  );
 
   const deptName = useMemo(
     () => new Map((departments || []).map((d) => [String(d.department_id), d.department_name])),
@@ -190,13 +203,13 @@ const EmployeesPage = () => {
     { key: 'dept', label: 'Department', render: (e) => deptName.get(String(e.department_id)) || '—' },
     {
       key: 'manager',
-      label: 'Manager',
+      label: 'Manager / Asset Admin',
       render: (e) =>
-        e.manager_name || e.reporting_manager_name ? (
+        e.manager_name || e.asset_admin_name ? (
           <div>
-            <p className="text-brand">{e.manager_name || e.reporting_manager_name}</p>
-            {e.manager_name && e.reporting_manager_name && (
-              <p className="text-xs text-muted">RM: {e.reporting_manager_name}</p>
+            <p className="text-brand">{e.manager_name || e.asset_admin_name}</p>
+            {e.manager_name && e.asset_admin_name && (
+              <p className="text-xs text-muted">AA: {e.asset_admin_name}</p>
             )}
           </div>
         ) : (
@@ -241,10 +254,8 @@ const EmployeesPage = () => {
               className="h-10 rounded-lg border border-field bg-surface px-3 text-sm text-ink focus:border-brand focus:outline-none"
             >
               <option value="">All roles</option>
-              {['Admin', 'Reporting Manager', 'Manager', 'Employee'].map((r) => (
-                <option key={r} value={r}>
-                  {r}
-                </option>
+              {ALL_ROLES.map((r) => (
+                <option key={r} value={r}>{r}</option>
               ))}
             </select>
             <SearchInput value={search} onChange={setSearch} placeholder="Search name, email or CNIC" />
@@ -342,27 +353,10 @@ const EmployeesPage = () => {
             )}
             <Input label="CNIC *" name="cnic" value={formData.cnic} onChange={handleInputChange} required />
             <Input label="Contact number" name="contact" value={formData.contact} onChange={handleInputChange} />
-            <Input
-              label="Emergency contact"
-              name="emergency_contact"
-              value={formData.emergency_contact}
-              onChange={handleInputChange}
-            />
-            <Input
-              label="Joining date"
-              type="date"
-              name="joining_date"
-              value={formData.joining_date}
-              onChange={handleInputChange}
-            />
+            <Input label="Emergency contact" name="emergency_contact" value={formData.emergency_contact} onChange={handleInputChange} />
+            <Input label="Joining date" type="date" name="joining_date" value={formData.joining_date} onChange={handleInputChange} />
             <Input label="Designation" name="designation" value={formData.designation} onChange={handleInputChange} />
-            <Select
-              label="Department *"
-              name="department_id"
-              value={formData.department_id}
-              onChange={handleInputChange}
-              required
-            >
+            <Select label="Department *" name="department_id" value={formData.department_id} onChange={handleInputChange} required>
               <option value="">Select department</option>
               {departments?.map((dept) => (
                 <option key={dept.department_id} value={dept.department_id}>
@@ -371,28 +365,45 @@ const EmployeesPage = () => {
               ))}
             </Select>
             <Select label="Role" name="role_name" value={formData.role_name} onChange={handleInputChange}>
-              <option value="Employee">Employee</option>
-              <option value="Manager">Manager</option>
-              <option value="Reporting Manager">Reporting Manager</option>
-              <option value="Admin">Admin</option>
+              {ALL_ROLES.map((r) => (
+                <option key={r} value={r}>{r}</option>
+              ))}
             </Select>
 
-            {(formData.role_name === 'Manager' || formData.role_name === 'Reporting Manager') && (
+            {/* Manager select for Employee/Manager */}
+            {(formData.role_name === 'Employee' || formData.role_name === 'Manager') && (
               <Select
-                label="Reporting manager"
-                name="reporting_manager_id"
-                value={formData.reporting_manager_id}
+                label="Manager"
+                name="manager_id"
+                value={formData.manager_id}
                 onChange={handleInputChange}
-                wrapperClassName="sm:col-span-2"
               >
-                <option value="">Select reporting manager (optional)</option>
-                {possibleReportingManagers?.map((mgr) => (
+                <option value="">Select manager (optional)</option>
+                {possibleManagers?.map((mgr) => (
                   <option key={mgr.employee_id} value={mgr.employee_id}>
-                    {mgr.name} ({mgr.designation})
+                    {mgr.name} ({mgr.role_name})
                   </option>
                 ))}
               </Select>
             )}
+
+            {/* Asset Admin select for Manager/Employee */}
+            {(formData.role_name === 'Employee' || formData.role_name === 'Manager') && (
+              <Select
+                label="Asset Admin"
+                name="asset_admin_id"
+                value={formData.asset_admin_id}
+                onChange={handleInputChange}
+              >
+                <option value="">Select Asset Admin (optional)</option>
+                {possibleAssetAdmins?.map((aa) => (
+                  <option key={aa.employee_id} value={aa.employee_id}>
+                    {aa.name} ({aa.role_name})
+                  </option>
+                ))}
+              </Select>
+            )}
+
             <Textarea
               label="Address"
               name="address"
@@ -403,9 +414,7 @@ const EmployeesPage = () => {
             />
           </div>
           <div className="mt-5 flex justify-end gap-3">
-            <Button variant="secondary" onClick={closeForm}>
-              Cancel
-            </Button>
+            <Button variant="secondary" onClick={closeForm}>Cancel</Button>
             <Button type="submit" disabled={isCreating || isUpdating}>
               {isCreating || isUpdating ? 'Saving…' : editId ? 'Save changes' : 'Create employee'}
             </Button>

@@ -7,18 +7,17 @@ import Brand from '../components/brand/Brand';
 import { fieldClass, Label } from '../components/ui/Input';
 import { IconEye, IconEyeOff, IconWarning } from '../components/ui/icons';
 
-// Decorative barcode widths for the asset-tag illustration.
 const BARS = [3, 1, 2, 1, 3, 2, 1, 1, 3, 1, 2, 2, 1, 3, 1, 2, 1, 1, 2, 3, 1, 2, 1, 3, 2, 1, 1, 2, 3];
 
 const AssetTagCard = () => (
-  <div className="w-[340px] -rotate-2 rounded-[10px] bg-white p-5 font-mono text-[#1A2233] shadow-[0_24px_48px_rgba(0,0,0,0.28)]">
+  <div className="w-85 -rotate-2 rounded-[10px] bg-white p-5 font-mono text-[#1A2233] shadow-[0_24px_48px_rgba(0,0,0,0.28)]">
     <div className="flex justify-between text-[10px] tracking-[0.12em] opacity-60">
       <span>PROPERTY OF TECH AVENUE</span>
       <span>DO NOT REMOVE</span>
     </div>
     <p className="mt-3 text-[26px] font-semibold tracking-[0.04em]">DELL-LAP-100</p>
     <p className="font-sans text-[13px] opacity-80">Dell Latitude · Laptop · IT Department</p>
-    <div className="mt-4 flex h-10 gap-[3px]">
+    <div className="mt-4 flex h-10 gap-0.75">
       {BARS.map((w, i) => (
         <span key={i} className="bg-[#111]" style={{ width: w * 1.6 }} />
       ))}
@@ -32,7 +31,7 @@ const AssetTagCard = () => (
 
 const FACTS = [
   ['Modules', '8'],
-  ['User roles', '4'],
+  ['User roles', '7'],
   ['Sign-in', 'JWT'],
 ];
 
@@ -44,10 +43,9 @@ const Login = () => {
   const [errorMsg, setErrorMsg] = useState('');
 
   useEffect(() => {
-    if (errorMsg) {
-      const timer = setTimeout(() => setErrorMsg(''), 3000);
-      return () => clearTimeout(timer);
-    }
+    if (!errorMsg) return;
+    const timer = setTimeout(() => setErrorMsg(''), 3000);
+    return () => clearTimeout(timer);
   }, [errorMsg]);
 
   const handleSubmit = async (e) => {
@@ -72,55 +70,63 @@ const Login = () => {
     }
 
     try {
-      const data = { email, password };
-      const result = await login(data).unwrap();
+      const result = await login({ email, password }).unwrap();
 
-      if (result.token) {
-        dispatch(
-          setCredentials({
-            token: result.token,
-            role: result.role || 'Employee',
-            employee_id: result.employee_id,
-            department_id: result.department_id,
-            manager_id: result.manager_id,
-            reporting_manager_id: result.reporting_manager_id,
-          })
-        );
-        form.reset();
-        const userRole = result.role || 'Admin';
-
-        if (userRole === 'Admin') {
-          navigate('/admin/dashboard');
-        } else if (userRole === 'Manager') {
-          navigate('/manager/dashboard');
-        } else if (userRole === 'Reporting Manager') {
-          navigate('/reporting-manager/dashboard');
-        } else {
-          navigate('/employee/dashboard');
-        }
-      } else {
+      if (!result.token) {
         setErrorMsg('Login failed: No token received.');
+        return;
+      }
+
+      dispatch(
+        setCredentials({
+          token: result.token,
+          role: result.role || 'Employee',
+          employee_id: result.employee_id,
+          department_id: result.department_id,
+          manager_id: result.manager_id,
+          asset_admin_id: result.asset_admin_id,
+        })
+      );
+
+      form.reset();
+      const userRole = result.role || 'Employee';
+
+      if (userRole === 'Super Admin' || userRole === 'Admin') {
+        navigate('/admin/dashboard');
+      } else if (userRole === 'Asset Admin' || userRole === 'Reporting Manager') {
+        navigate('/asset-admin/dashboard');
+      } else if (userRole === 'Manager') {
+        navigate('/manager/dashboard');
+      } else if (userRole === 'Procurement') {
+        navigate('/procurement/dashboard');
+      } else if (userRole === 'Finance Manager') {
+        navigate('/finance/dashboard');
+      } else if (userRole === 'Senior Management') {
+        navigate('/senior-management/dashboard');
+      } else {
+        navigate('/employee/dashboard');
       }
     } catch (err) {
-      let msg = 'Invalid email or password.';
-      if (err?.data?.errors && err.data.errors.length > 0) msg = err.data.errors[0].msg;
-      else if (err?.data?.message) msg = err.data.message;
-      else if (err?.message) msg = err.message;
+      const msg =
+        err?.data?.errors?.[0]?.msg ||
+        err?.data?.message ||
+        err?.data?.error ||
+        err?.error ||
+        err?.message ||
+        'Invalid email or password.';
       setErrorMsg(msg);
     }
   };
 
   return (
     <div className="flex min-h-screen bg-canvas">
-      {/* Left: brand panel */}
       <section className="hidden flex-[1_1_52%] flex-col justify-between bg-sidebar px-14 py-10 text-sidebar-ink md:flex">
         <Brand className="w-64" />
-
         <div>
-          <h2 className="max-w-[480px] text-[40px] leading-[1.15] lg:text-[46px]">
+          <h2 className="max-w-120 text-[40px] leading-[1.15] lg:text-[46px]">
             Know where every asset is, and who is using it.
           </h2>
-          <p className="mt-5 max-w-[470px] leading-relaxed text-sidebar-ink/80">
+          <p className="mt-5 max-w-117.5 leading-relaxed text-sidebar-ink/80">
             Track laptops, furniture and equipment across every department, with requests, approvals, returns and
             fines in one place.
           </p>
@@ -128,7 +134,6 @@ const Login = () => {
             <AssetTagCard />
           </div>
         </div>
-
         <div className="flex gap-12 border-t border-sidebar-ink/15 pt-6">
           {FACTS.map(([label, value]) => (
             <div key={label}>
@@ -139,10 +144,8 @@ const Login = () => {
         </div>
       </section>
 
-      {/* Right: sign-in form */}
       <section className="grid flex-[1_1_48%] place-items-center px-6 py-12">
-        <form onSubmit={handleSubmit} className="w-full max-w-[400px]">
-          {/* Logo for small screens, where the brand panel is hidden */}
+        <form onSubmit={handleSubmit} className="w-full max-w-100">
           <div className="mb-8 rounded-xl bg-sidebar p-4 md:hidden">
             <Brand compact showTagline={false} />
           </div>
@@ -159,7 +162,7 @@ const Login = () => {
             autoFocus
             required
             placeholder="name@techavenue.com"
-            className={`${fieldClass} mb-5 h-[46px]`}
+            className={`${fieldClass} mb-5 h-11.5`}
           />
 
           <Label htmlFor="password">Password</Label>
@@ -171,11 +174,11 @@ const Login = () => {
               autoComplete="current-password"
               required
               placeholder="••••••••"
-              className={`${fieldClass} h-[46px] pr-12`}
+              className={`${fieldClass} h-11.5 pr-12`}
             />
             <button
               type="button"
-              onClick={() => setShowPassword(!showPassword)}
+              onClick={() => setShowPassword((prev) => !prev)}
               aria-label={showPassword ? 'Hide password' : 'Show password'}
               className="absolute top-1/2 right-2 -translate-y-1/2 rounded-md p-1.5 text-muted hover:bg-canvas hover:text-ink"
             >

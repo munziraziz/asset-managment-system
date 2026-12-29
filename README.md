@@ -1,3 +1,5 @@
+<<<<<<< HEAD
+=======
  
 <div align="center">
 
@@ -1057,3 +1059,4 @@ Use the following checklist to verify the complete asset request and return work
 *Building structured, reliable, and secure backend solutions.*
 
 </div>
+>>>>>>> c0a5b18fe044ec4d2a9c44a3e0ca0ee185ff8620

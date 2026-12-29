@@ -32,6 +32,31 @@ import { formatDate, locationLabel, matches } from '../utils/format';
 import { notify } from '../components/ui/notify';
 
 const STATUSES = ['Available', 'Assigned', 'Under Maintenance', 'Retired'];
+
+const todayStr = () => new Date().toISOString().slice(0, 10);
+
+const code = (s) =>
+  String(s || 'GEN')
+    .replace(/[^a-zA-Z0-9]/g, '')
+    .slice(0, 3)
+    .toUpperCase() || 'GEN';
+
+const generateAssetTag = (deptName, catName, existing = []) => {
+  const prefix = `${code(deptName)}-${code(catName)}-`;
+  let max = 0;
+  existing.forEach((a) => {
+    const tag = String(a.asset_tag || '').toUpperCase();
+    if (tag.startsWith(prefix)) {
+      const m = tag.slice(prefix.length).match(/(\d+)/);
+      if (m) max = Math.max(max, parseInt(m[1], 10));
+    }
+  });
+  return `${prefix}${String(max + 1).padStart(3, '0')}`;
+};
+
+const generateSerial = (catName) =>
+  `SN-${code(catName)}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+
 const EMPTY_FORM = {
   asset_tag: '',
   serial_number: '',
@@ -57,7 +82,6 @@ const AssetsPage = () => {
   const [showForm, setShowForm] = useState(false);
   const [formData, setFormData] = useState(EMPTY_FORM);
 
-  // Filters live in the address bar, so the top-bar search and the Overview charts can link here.
   const [params, setParams] = useSearchParams();
   const [search, setSearch] = useState(params.get('q') || '');
   const status = params.get('status') || 'all';
@@ -74,6 +98,28 @@ const AssetsPage = () => {
     else next.delete(key);
     setParams(next, { replace: true });
   };
+
+  const maps = useMemo(() => {
+    const byId = (list, key, label) => new Map((list || []).map((x) => [String(x[key]), label(x)]));
+    return {
+      category: byId(categories, 'category_id', (c) => c.category_name),
+      vendor: byId(vendors, 'vendor_id', (v) => v.vendor_name),
+      location: byId(locations, 'location_id', (l) => locationLabel(l)),
+      dept: byId(departments, 'department_id', (d) => d.department_name),
+    };
+  }, [categories, vendors, locations, departments]);
+
+  // Category hierarchy — parents + their children
+  const categoryTree = useMemo(() => {
+    const list = categories || [];
+    const parents = list.filter((c) => !c.parent_id);
+    return parents.map((p) => ({
+      ...p,
+      children: list.filter((c) => String(c.parent_id) === String(p.category_id)),
+    }));
+  }, [categories]);
+
+  const allAssets = Array.isArray(assets) ? assets : [];
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -98,16 +144,14 @@ const AssetsPage = () => {
   };
 
   const openCreate = () => {
-    setFormData(EMPTY_FORM);
+    setFormData({ ...EMPTY_FORM, purchase_date: todayStr(), status: 'Available' });
     setEditId(null);
     setShowForm(true);
   };
 
   const handleEdit = (asset) => {
     let formattedDate = '';
-    if (asset.purchase_date) {
-      formattedDate = asset.purchase_date.split('T')[0];
-    }
+    if (asset.purchase_date) formattedDate = asset.purchase_date.split('T')[0];
     setFormData({
       asset_tag: asset.asset_tag,
       serial_number: asset.serial_number || '',
@@ -133,19 +177,38 @@ const AssetsPage = () => {
     }
   };
 
-  // Look-up tables: id -> name
-  const maps = useMemo(() => {
-    const byId = (list, key, label) => new Map((list || []).map((x) => [String(x[key]), label(x)]));
-    return {
-      category: byId(categories, 'category_id', (c) => c.category_name),
-      vendor: byId(vendors, 'vendor_id', (v) => v.vendor_name),
-      location: byId(locations, 'location_id', (l) => locationLabel(l)),
-      dept: byId(departments, 'department_id', (d) => d.department_name),
-    };
-  }, [categories, vendors, locations, departments]);
+  // Auto-fill tag/serial when category/department changes (create only)
+  const handleCategoryChange = (e) => {
+    const catId = e.target.value;
+    const cat = (categories || []).find((c) => String(c.category_id) === String(catId));
+    setFormData((prev) => ({
+      ...prev,
+      category_id: catId,
+      asset_tag:
+        !editId && !prev.asset_tag
+          ? generateAssetTag(maps.dept.get(String(prev.dept_id)) || '', cat?.category_name, allAssets)
+          : prev.asset_tag,
+      serial_number:
+        !editId && !prev.serial_number ? generateSerial(cat?.category_name) : prev.serial_number,
+    }));
+  };
 
-  const allAssets = Array.isArray(assets) ? assets : [];
-  const statusCount = (s) => allAssets.filter((a) => String(a.status || '').toLowerCase() === s.toLowerCase()).length;
+  const handleDeptChange = (e) => {
+    const deptId = e.target.value;
+    const deptName = maps.dept.get(String(deptId)) || '';
+    const cat = (categories || []).find((c) => String(c.category_id) === String(formData.category_id));
+    setFormData((prev) => ({
+      ...prev,
+      dept_id: deptId,
+      asset_tag:
+        !editId && !prev.asset_tag
+          ? generateAssetTag(deptName, cat?.category_name, allAssets)
+          : prev.asset_tag,
+    }));
+  };
+
+  const statusCount = (s) =>
+    allAssets.filter((a) => String(a.status || '').toLowerCase() === s.toLowerCase()).length;
 
   const rows = useMemo(
     () =>
@@ -223,17 +286,9 @@ const AssetsPage = () => {
             ]}
           />
           {activeChips.map((chip) => (
-            <span
-              key={chip.key}
-              className="inline-flex items-center gap-1 rounded-full bg-brand/10 py-1 pr-1 pl-3 text-xs font-semibold text-brand"
-            >
+            <span key={chip.key} className="inline-flex items-center gap-1 rounded-full bg-brand/10 py-1 pr-1 pl-3 text-xs font-semibold text-brand">
               {chip.label}
-              <button
-                type="button"
-                onClick={() => setParam(chip.key, '')}
-                aria-label="Remove filter"
-                className="rounded-full p-0.5 hover:bg-brand/15"
-              >
+              <button type="button" onClick={() => setParam(chip.key, '')} aria-label="Remove filter" className="rounded-full p-0.5 hover:bg-brand/15">
                 <IconClose size={14} />
               </button>
             </span>
@@ -268,8 +323,21 @@ const AssetsPage = () => {
       >
         <form onSubmit={handleSubmit}>
           <div className="grid gap-x-4 sm:grid-cols-2">
-            <Input label="Asset tag *" name="asset_tag" required value={formData.asset_tag} onChange={set('asset_tag')} />
-            <Input label="Serial number" name="serial_number" value={formData.serial_number} onChange={set('serial_number')} />
+            <Input
+              label="Asset tag *"
+              name="asset_tag"
+              required
+              value={formData.asset_tag}
+              onChange={set('asset_tag')}
+              placeholder="Auto-generated (editable)"
+            />
+            <Input
+              label="Serial number"
+              name="serial_number"
+              value={formData.serial_number}
+              onChange={set('serial_number')}
+              placeholder="Auto-generated (optional)"
+            />
             <Input
               label="Purchase date"
               name="purchase_date"
@@ -279,48 +347,51 @@ const AssetsPage = () => {
             />
             <Select label="Status" name="status" value={formData.status} onChange={set('status')}>
               {STATUSES.map((s) => (
-                <option key={s} value={s}>
-                  {s}
-                </option>
+                <option key={s} value={s}>{s}</option>
               ))}
             </Select>
-            <Select label="Category *" name="category_id" required value={formData.category_id} onChange={set('category_id')}>
+
+            {/* Category — parent is group heading only; subcategories are selectable */}
+            <Select
+              label="Category *"
+              name="category_id"
+              required
+              value={formData.category_id}
+              onChange={handleCategoryChange}
+            >
               <option value="">Select category</option>
-              {categories?.map((c) => (
-                <option key={c.category_id} value={c.category_id}>
-                  {c.category_name}
-                </option>
+              {categoryTree.map((p) => (
+                <optgroup key={p.category_id} label={p.category_name}>
+                  {p.children.map((c) => (
+                    <option key={c.category_id} value={c.category_id}>
+                      {c.category_name}
+                    </option>
+                  ))}
+                </optgroup>
               ))}
             </Select>
+
             <Select label="Vendor *" name="vendor_id" required value={formData.vendor_id} onChange={set('vendor_id')}>
               <option value="">Select vendor</option>
               {vendors?.map((v) => (
-                <option key={v.vendor_id} value={v.vendor_id}>
-                  {v.vendor_name}
-                </option>
+                <option key={v.vendor_id} value={v.vendor_id}>{v.vendor_name}</option>
               ))}
             </Select>
             <Select label="Location *" name="location_id" required value={formData.location_id} onChange={set('location_id')}>
               <option value="">Select location</option>
               {locations?.map((l) => (
-                <option key={l.location_id} value={l.location_id}>
-                  {locationLabel(l)}
-                </option>
+                <option key={l.location_id} value={l.location_id}>{locationLabel(l)}</option>
               ))}
             </Select>
-            <Select label="Department *" name="dept_id" required value={formData.dept_id} onChange={set('dept_id')}>
+            <Select label="Department *" name="dept_id" required value={formData.dept_id} onChange={handleDeptChange}>
               <option value="">Select department</option>
               {departments?.map((d) => (
-                <option key={d.department_id} value={d.department_id}>
-                  {d.department_name}
-                </option>
+                <option key={d.department_id} value={d.department_id}>{d.department_name}</option>
               ))}
             </Select>
           </div>
           <div className="mt-5 flex justify-end gap-3">
-            <Button variant="secondary" onClick={resetForm}>
-              Cancel
-            </Button>
+            <Button variant="secondary" onClick={resetForm}>Cancel</Button>
             <Button type="submit" disabled={isCreating || isUpdating}>
               {isCreating || isUpdating ? 'Saving…' : editId ? 'Save changes' : 'Create asset'}
             </Button>

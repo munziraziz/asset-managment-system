@@ -5,6 +5,15 @@ import { useGetCategoriesQuery } from '../../features/categories/categoriesApi';
 import { Button, Card, Input, PageHeader, Select, IconSend } from '../../components/ui';
 import { notify } from '../../components/ui/notify';
 
+const buildCategoryTree = (categories) => {
+  const list = categories || [];
+  const parents = list.filter((c) => !c.parent_id);
+  return parents.map((p) => ({
+    ...p,
+    children: list.filter((c) => String(c.parent_id) === String(p.category_id)),
+  }));
+};
+
 const ManagerAssignPage = () => {
   const location = useLocation();
   const navigate = useNavigate();
@@ -43,9 +52,7 @@ const ManagerAssignPage = () => {
       setManagerComment(managerComment || '');
       setFallbackCategoryName(categoryName || '');
       setIsMyself(false);
-      setIsCategoryLocked(
-        Boolean(strictCategory || isRedirected) && Boolean(resolvedCategoryId)
-      );
+      setIsCategoryLocked(Boolean(strictCategory || isRedirected) && Boolean(resolvedCategoryId));
     } else {
       setIsMyself(true);
       setEmployeeName('Myself (Manager)');
@@ -65,9 +72,7 @@ const ManagerAssignPage = () => {
       setFormData({ category_id: '', reason: '' });
       setIsCategoryLocked(false);
       notify.success(
-        isMyself
-          ? 'Request auto-approved by Manager and sent to Reporting Manager!'
-          : 'Request sent to Reporting Manager successfully!'
+        isMyself ? 'Request sent to Asset Admin!' : 'Request sent to Asset Admin successfully!'
       );
       navigate('/manager/requests');
     } catch (err) {
@@ -83,11 +88,11 @@ const ManagerAssignPage = () => {
     <div>
       <PageHeader
         eyebrow="Manager"
-        title={isMyself ? 'Request an asset for yourself' : 'Request an asset from your RM'}
+        title={isMyself ? 'Request an asset for yourself' : 'Request an asset from Asset Admin'}
         description={
           isMyself
-            ? 'Your own requests are approved by you automatically and go straight to your Reporting Manager.'
-            : "Send this employee's approved request on to your Reporting Manager."
+            ? 'Your own requests go to the Asset Admin for approval.'
+            : "Send this employee's approved request on to the Asset Admin."
         }
       />
 
@@ -114,12 +119,18 @@ const ManagerAssignPage = () => {
           >
             <option value="">Choose a category</option>
             {!hasMatchingCategory && formData.category_id && (
-              <option value={formData.category_id}>{fallbackCategoryName || `Category ${formData.category_id}`}</option>
-            )}
-            {categories?.map((cat) => (
-              <option key={cat.category_id} value={String(cat.category_id)}>
-                {cat.category_name}
+              <option value={formData.category_id}>
+                {fallbackCategoryName || `Category ${formData.category_id}`}
               </option>
+            )}
+            {buildCategoryTree(categories).map((p) => (
+              <optgroup key={p.category_id} label={p.category_name}>
+                {p.children.map((c) => (
+                  <option key={c.category_id} value={String(c.category_id)}>
+                    {c.category_name}
+                  </option>
+                ))}
+              </optgroup>
             ))}
           </Select>
           <Input
@@ -130,7 +141,7 @@ const ManagerAssignPage = () => {
             onChange={(e) => setFormData({ ...formData, reason: e.target.value })}
           />
           <Button type="submit" size="lg" icon={IconSend} disabled={isRequesting} className="mt-3 w-full">
-            {isRequesting ? 'Sending request…' : 'Send request to Reporting Manager'}
+            {isRequesting ? 'Sending request…' : 'Send request to Asset Admin'}
           </Button>
         </form>
       </Card>

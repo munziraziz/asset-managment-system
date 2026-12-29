@@ -12,7 +12,6 @@ import {
   StatusPill,
   Table,
   Textarea,
-  Select,
   IconCheckCircle,
   IconXCircle,
 } from '../../components/ui';
@@ -38,7 +37,7 @@ const ManagerRequestsPage = () => {
   const openApproveModal = (req) => {
     setSelectedApproveReq(req);
     setApproveComment(
-      `Approved by Manager for ${req.category_name} (Request #${req.request_id}). Forwarded to Reporting Manager.`
+      `Approved by Manager for ${req.category_name} (Request #${req.request_id}). Forwarded to Asset Admin.`
     );
     setShowApproveModal(true);
   };
@@ -62,7 +61,7 @@ const ManagerRequestsPage = () => {
       setShowApproveModal(false);
       setSelectedApproveReq(null);
       setApproveComment('');
-      notify.success('Request approved and forwarded to Reporting Manager!');
+      notify.success('Request approved and forwarded to Asset Admin!');
     } catch (err) {
       notify.error(err?.data?.error || 'Failed to approve');
     }
@@ -96,16 +95,6 @@ const ManagerRequestsPage = () => {
     }
   };
 
-  const getStatusBadge = (status) => {
-    const colors = {
-      Pending: 'bg-yellow-100 text-yellow-700',
-      Approved_By_Manager: 'bg-blue-100 text-blue-700',
-      Approved_By_RM: 'bg-green-100 text-green-700',
-      Rejected: 'bg-red-100 text-red-700',
-    };
-    return colors[status] || 'bg-gray-100 text-gray-700';
-  };
-
   const pendingColumns = [
     { key: 'requester', label: 'Employee', className: 'font-semibold', render: (req) => req.requester_name || req.employee_name },
     { key: 'category_name', label: 'Category' },
@@ -119,7 +108,7 @@ const ManagerRequestsPage = () => {
     { key: 'reason', label: 'Employee reason', render: (req) => <span className="text-muted">{req.reason || '—'}</span> },
     { key: 'status', label: 'Status', render: (req) => <StatusPill status={req.status} /> },
     { key: 'manager_comment', label: 'Your comment', render: (req) => <span className="text-sm text-muted">{req.manager_comment || '—'}</span> },
-    { key: 'rm_comment', label: 'RM comment', render: (req) => <span className="text-sm text-muted">{req.rm_comment || '—'}</span> },
+    { key: 'rm_comment', label: 'Asset Admin comment', render: (req) => <span className="text-sm text-muted">{req.rm_comment || '—'}</span> },
   ];
 
   const myColumns = [
@@ -127,7 +116,7 @@ const ManagerRequestsPage = () => {
     { key: 'reason', label: 'My reason', render: (req) => <span className="text-muted">{req.reason || '—'}</span> },
     { key: 'request_date', label: 'Date', render: (req) => formatDate(req.request_date), className: 'whitespace-nowrap' },
     { key: 'status', label: 'Status', render: (req) => <StatusPill status={req.status} /> },
-    { key: 'rm_comment', label: 'RM comment', render: (req) => <span className="text-sm text-muted">{req.rm_comment || '—'}</span> },
+    { key: 'rm_comment', label: 'Asset Admin comment', render: (req) => <span className="text-sm text-muted">{req.rm_comment || '—'}</span> },
   ];
 
   const pendingList = Array.isArray(pendingRequests) ? pendingRequests : [];
@@ -137,7 +126,7 @@ const ManagerRequestsPage = () => {
       <PageHeader
         eyebrow="Manager"
         title="Team requests"
-        description="Approve or reject asset requests from your team. Approved requests go to your Reporting Manager."
+        description="Approve or reject asset requests from your team. Approved requests go to the Asset Admin."
       />
 
       <Panel
@@ -172,7 +161,7 @@ const ManagerRequestsPage = () => {
         />
       </Panel>
 
-      <Panel title="My own requests" subtitle="Requests you made for yourself to the Reporting Manager.">
+      <Panel title="My own requests" subtitle="Requests you made for yourself to the Asset Admin.">
         <Table
           columns={myColumns}
           data={isHistoryLoading ? [] : myHistory}
@@ -181,6 +170,7 @@ const ManagerRequestsPage = () => {
         />
       </Panel>
 
+      {/* APPROVE MODAL */}
       <Modal
         open={showApproveModal}
         onClose={() => {
@@ -188,10 +178,10 @@ const ManagerRequestsPage = () => {
           setSelectedApproveReq(null);
         }}
         title="Approve request"
-        description={`This request will be forwarded to the Reporting Manager for category ${selectedApproveReq?.category_name || ''}.`}
+        description={`This request will be forwarded to the Asset Admin for category ${selectedApproveReq?.category_name || ''}.`}
       >
         <form onSubmit={handleApproveSubmit}>
-          <Textarea label="Your note (for RM)" value={approveComment} onChange={(e) => setApproveComment(e.target.value)} />
+          <Textarea label="Your note (for Asset Admin)" value={approveComment} onChange={(e) => setApproveComment(e.target.value)} />
           <div className="mt-4 flex justify-end gap-3">
             <Button
               variant="secondary"
@@ -209,6 +199,7 @@ const ManagerRequestsPage = () => {
         </form>
       </Modal>
 
+      {/* REJECT MODAL */}
       <Modal
         open={showRejectModal}
         onClose={() => {

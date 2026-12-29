@@ -133,7 +133,7 @@ const AppearanceSettings = () => {
       applyFonts(fonts);
       keepOlderPagesInStep(colors);
       notify.success('Settings saved successfully!');
-    } catch (err) {
+    } catch {
       notify.error('Failed to save. Check backend.');
     }
   };
@@ -151,15 +151,16 @@ const AppearanceSettings = () => {
       // The logo is kept; only colours and fonts go back to the defaults.
       await pushToServer(defaultColors, logo);
       notify.success('Colours and fonts reset to default.');
-    } catch (err) {
+    } catch {
       notify.error('Reset applied here, but the server could not be updated.');
     }
   };
 
   const activePreset = useMemo(
     () =>
-      presets.find((p) => colorFields.every((f) => p.colors[f.key].toLowerCase() === String(colors[f.key]).toLowerCase()))
-        ?.name,
+      presets.find((p) =>
+        colorFields.every((f) => p.colors[f.key].toLowerCase() === String(colors[f.key]).toLowerCase())
+      )?.name,
     [colors]
   );
 
@@ -278,7 +279,11 @@ const AppearanceSettings = () => {
                   >
                     <span className="flex gap-1">
                       {['sidebar', 'primary', 'accent', 'background'].map((k) => (
-                        <span key={k} className="h-[18px] w-[18px] rounded border border-black/10" style={{ background: p.colors[k] }} />
+                        <span
+                          key={k}
+                          className="h-4.5 w-4.5 rounded border border-black/10"
+                          style={{ background: p.colors[k] }}
+                        />
                       ))}
                     </span>
                     {p.name}
@@ -329,15 +334,15 @@ const AppearanceSettings = () => {
         </div>
 
         {/* Live preview */}
-        <div className="xl:sticky xl:top-[94px]">
+        <div className="xl:sticky xl:top-23.5">
           <Card>
             <h2 className="mb-4 text-[1.2rem]">Preview</h2>
             <div
               className="overflow-hidden rounded-xl border border-line"
               style={allValid ? previewVars(colors, fonts) : previewVars(defaultColors, fonts)}
             >
-              <div className="flex min-h-[340px] bg-canvas text-ink">
-                <div className="w-[140px] shrink-0 bg-sidebar p-3 text-sidebar-ink">
+              <div className="flex min-h-85 bg-canvas text-ink">
+                <div className="w-35 shrink-0 bg-sidebar p-3 text-sidebar-ink">
                   <div className="flex h-10 items-center justify-center rounded-lg bg-white px-2">
                     {logo ? (
                       <img src={logo} alt="" className="max-h-8 w-full object-contain" />
