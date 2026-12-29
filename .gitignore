@@ -10,3 +10,4 @@ _backup_before_redesign/
 asset_db_backup__.sql
 backup_before_team_db.sql
 backup_old_db.sql
+backup_before_reset.sql
